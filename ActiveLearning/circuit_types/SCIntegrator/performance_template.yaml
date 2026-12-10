@@ -1,0 +1,47 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: sc_integrator
+  template_version: sc_integrator_v1
+  active_metrics:
+    - integration_step_error_v
+    - accumulation_error_v
+    - zero_input_drift_v_per_cycle
+    - step_consistency_v
+    - virtual_ground_error_v
+  metrics:
+    integration_step_error_v:
+      name: integration_step_error_v
+      enabled_in_v1: true
+      unit: V
+      direction: minimize
+      description: Mean absolute error of six baseline-corrected cycle steps against frozen K_target*delta_v.
+      required_analysis: [TransientBaseline, TransientPerturbed]
+    accumulation_error_v:
+      name: accumulation_error_v
+      enabled_in_v1: true
+      unit: V
+      direction: minimize
+      description: Mean absolute trajectory error anchored at the measured Y[0].
+      required_analysis: [TransientBaseline, TransientPerturbed]
+    zero_input_drift_v_per_cycle:
+      name: zero_input_drift_v_per_cycle
+      enabled_in_v1: true
+      unit: V/cycle
+      direction: minimize
+      description: Mean absolute baseline output change across six measurement cycles.
+      required_analysis: [TransientBaseline]
+    step_consistency_v:
+      name: step_consistency_v
+      enabled_in_v1: true
+      unit: V
+      direction: minimize
+      description: Population RMS deviation of the six baseline-corrected integration steps.
+      required_analysis: [TransientBaseline, TransientPerturbed]
+    virtual_ground_error_v:
+      name: virtual_ground_error_v
+      enabled_in_v1: true
+      unit: V
+      direction: minimize
+      description: Time-weighted RMS differential input error over six perturbed transfer windows.
+      required_analysis: [TransientPerturbed]
+

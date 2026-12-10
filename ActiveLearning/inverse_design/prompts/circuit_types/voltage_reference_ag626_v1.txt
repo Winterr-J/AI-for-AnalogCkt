@@ -1,0 +1,15 @@
+VOLTAGE REFERENCE V1 INVERSE-DESIGN GUIDANCE — AG626 circuit_0490
+
+Use only the five independent resistors R0, R1, R2, R3 and R4 in ohms.
+Respect their exact M3 bounds in parameter_space. Do not add or optimize
+the current source, transistor areas, temperature settings or any other value.
+
+The isolated ideal-current core has a fixed 100 microampere source from
+ground to IB1, Q0:Q1 effective areas 1:50, the NPN_IDEAL model and
+VOUT1-to-ground reference-voltage measurement. The nominal measurement is
+25 C; the complete sweep is -40 to 125 C in 5 C steps (34 temperatures).
+
+The frozen S0 target is VREF 0.200 V, relative error <= 0.02 and full-range
+temperature coefficient <= 100 ppm/C. Both conditions are required. Use only
+the measured independent D0 context and anchor. A proposed point is not a
+measurement. Return only the generic JSON x_seed schema.

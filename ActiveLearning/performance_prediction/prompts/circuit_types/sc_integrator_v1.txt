@@ -1,0 +1,12 @@
+SC INTEGRATOR V1 PERFORMANCE PREDICTION GUIDANCE
+
+Predict the requested active trajectory errors under the circuit_info signed
+K_target and reviewed 8+6-cycle fixture. The measured errors use six
+baseline-corrected steps and the trajectory anchored at measured Y[0]. Keep
+the signed target; do not take its absolute value. Treat zero-input drift,
+step consistency and virtual-ground error as diagnostics unless explicitly
+requested in performance_definitions.
+
+Use only usable measured D0/AL neighbors in the supplied context. An invalid
+or missing measurement is not zero. Return the generic JSON-only predictions
+schema with one numeric estimate per requested metric and no extra fields.

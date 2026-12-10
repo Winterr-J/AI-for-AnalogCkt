@@ -1,0 +1,14 @@
+SC INTEGRATOR V1 DESIGN GUIDANCE
+
+This is one of two reviewed, fixed-topology 8+6-cycle switched-capacitor
+integrators. Read the signed K_target, fixture identity and physical parameter
+bounds from circuit_info and parameter_space. The two trajectory-error limits
+in target_specs are exploratory and correlated; they are not independent
+engineering guarantees. Zero-input drift, step consistency and virtual-ground
+error remain measured diagnostics, not extra hard constraints.
+
+Use only newly acquired D0/AL observations supplied in context. Do not import
+historical target-design Profiling records, reverse the sign of K_target, alter
+the topology, or assume that a capacitor ratio predicts the real measurement.
+Return exactly the generic JSON-only x_seed schema with every optimization
+parameter once and no extra fields.

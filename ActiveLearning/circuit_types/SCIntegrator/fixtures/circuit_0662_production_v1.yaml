@@ -1,0 +1,101 @@
+schema_version: sc_integrator_fixture_v1
+circuit_id: circuit_0662
+approval_status: production_validated_ideal_model_8p6_v1
+protocol_8p6_approved: true
+source_provenance:
+  topology_modified: false
+  evidence_scope: production-approved for current Ideal Model research only; not PDK or corner evidence
+  production_activation:
+    status: approved
+    authorization: user_authorized_sc_integrator_production_fixture_finalization
+    authorization_date: '2026-10-26'
+    basis: completed authentic 8+6 nominal smoke with 2/2 transients, no failure and no retry
+    limitations: [ideal_model_only, no_k_target, no_performance_spec, no_pdk_claim]
+  files:
+    - {path: dataset/circuit_0662/topology/circuit_0662.cir, sha256: 0dc88473603d24c9ff7c7ec97211d6cc2d55c7d68c42e22a568faf4a0143c0db}
+    - {path: dataset/circuit_0662/topology/circuit_0662.py, sha256: d3c41eb2a183773beeefd56f81ef8bb2963828d92ba1f36e131e404b6b2a3b26}
+    - {path: ActiveLearning/diagnostics/sc0662_convergence_rootcause_v2/fixture_v2_proposal.json, sha256: bba1460ca9faa28dd81193a617e8d1deb0165707e04e7d9351b5a5727622557b}
+    - {path: ActiveLearning/diagnostics/sc0662_diagnostic_canary_v2/analysis_results.json, sha256: 43adbfa1ef745eb4c09885f5637de371ad36e2a8002f3aca1ae7c25cbdb60538}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/smoke_result.json, sha256: 902388be8e9685b0b893be10daac03b9da48994c602d818d30be3bda5334a136}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/physical_attempt_ledger.jsonl, sha256: 607e2119e7ac8359104e4ce1de621a329ac69ddd125733297cf49a8893dc64d0}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/zero_input_baseline_generated_netlist.cir, sha256: cbef9540d5a845b94d230c8ec45e82da077d4cbd55027ef9165f8b60627e65b7}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/small_signal_perturbation_generated_netlist.cir, sha256: 793442136f563ce5341b9d6cf1d0da3ab7f86a9c47593773ac9f9cc637eefb83}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/zero_input_baseline_ngspice.log, sha256: 00c7235ed000a40bb86c1b44dbb430aace2981be95fca895093f434a79280722}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/small_signal_perturbation_ngspice.log, sha256: c375c55f43b1f27ded8909f1485f1ebbbd1a97fbeae2991554653b7eaaa15d8b}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/zero_input_baseline_waveforms.npz, sha256: 130b4bf497f6a39ed39eae78517f82c01f86089881177c7d86708b74ded23ec7}
+    - {path: ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/small_signal_perturbation_waveforms.npz, sha256: 3d4857eb257f435fcc36b9ef7c312263eeacb9179c2b9a4659a02f9df31099eb}
+operating_conditions:
+  vdd_v: 3.3
+  vss_v: 0.0
+  zero_input_v: 0.0
+  delta_v: 0.005
+  clock_period_s: 1.0e-6
+  cycle_zero_s: 2.0e-7
+  clock_low_v: -1.0
+  clock_high_v: 3.3
+  clock_rise_s: 2.0e-8
+  clock_fall_s: 2.0e-8
+  external_bias: {VB1: 2.03, VB2: 0.0, VB3: 2.28, IB1_sink_A: 5.0e-5, IB1_output_resistance_ohm: 1.0e6, IB1_output_capacitance_F: 5.0e-14}
+circuit_semantics:
+  architecture: two_switch_inverting_sc_integrator
+  declared_nodes: [VDD, VSS, VIN1, VCLK1, VCLK2, VB1, VB2, VB3, IB1, net29, net41, VOUT1, net35, net36, net31, net39, net40]
+  declared_sources: [VDD, VIN1, VCLK1, VCLK2, VB1, VB2, VB3, IB1]
+  input_source: VIN1
+  input_node: VIN1
+  output_node: VOUT1
+  virtual_ground_minus_node: net41
+  virtual_ground_plus_node: VSS
+  clock_control_nodes: {phi1: VCLK1, phi2: VCLK2}
+  phase_windows_relative_s: {phi1: [1.2e-7, 4.0e-7], phi2: [6.2e-7, 9.0e-7]}
+  sampling_phase: phi1
+  charge_reset_phase: phi2
+  integration_phase: phi1
+  input_update_window_relative_s: [0.0, 1.0e-7]
+  perturbation_apply_relative_s: 2.0e-8
+  capacitor_roles:
+    sampling: {instance: C0, nodes: [net41, net29], nominal_F: 1.0e-12}
+    feedback_state: {instance: C4, nodes: [net41, VOUT1], nominal_F: 1.0e-11}
+  expected_response_sign: negative
+initialization:
+  method: natural
+  cycles: 8
+  adaptive_warmup: false
+  forced_capacitor_initial_conditions: false
+  nodeset: false
+  persistent_clamp: false
+  historical_startup_clock_overlap_s: [0.0, 5.0e-8]
+measurement:
+  cycles: 6
+  output_window_relative_s: [3.2e-7, 3.8e-7]
+  virtual_ground_window_relative_s: [3.2e-7, 3.8e-7]
+  output_valid_range_v: [0.1, 3.2]
+  minimum_detectable_step_v: 1.0e-5
+  minimum_consistent_step_count: 4
+  sustained_clamp_cycle_count: 4
+  maximum_waveform_gap_s: 2.0e-9
+  waveform_traces:
+    input: vin1_v
+    output: vout1_v
+    virtual_ground_minus: net41_v
+    virtual_ground_plus: vss_v
+    clocks: {phi1: vclk1_v, phi2: vclk2_v}
+models:
+  policy: one coherent diagnostic Level-1 model per polarity; no per-device threshold tuning
+  nmos: {name: NMOS_DIAG_DEP, level: 1, VTO_V: -0.3, KP_A_per_V2: 2.0e-4, LAMBDA_per_V: 0.02, GAMMA_sqrt_V: 0.4, PHI_V: 0.6}
+  pmos: {name: PMOS_DIAG_ENH, level: 1, VTO_V: -0.7, KP_A_per_V2: 1.0e-4, LAMBDA_per_V: 0.02, GAMMA_sqrt_V: 0.4, PHI_V: 0.6}
+  nominal_geometry_m: {nmos_width: 1.0e-5, pmos_width: 2.0e-5, mos_length: 1.0e-6}
+  provenance: sc0662_diagnostic_canary_v2_only
+bounded_smoke:
+  status: COMPLETED
+  review_basis: authentic_nominal_smoke_evidence
+  production_approval_unchanged: false
+  max_nominal_candidates: 1
+  max_logical_transients: 2
+  retry_count: 0
+  input_transition_s: 5.0e-9
+  backend: {engine: ngspice_shared_via_pyspice, pyspice_version: '1.5', ngspice_version: 46, ngspice_library_sha256: e5ef5b70cfd08a63cdfdb40fa2b610735921f624c53848363f33b20d05169576}
+  solver: {temperature_c: 25.0, method: gear, max_order: 2, trtol: 1.0, chgtol_c: 1.0e-16, step_time_s: 1.0e-9, maximum_step_s: 1.0e-9, use_initial_condition: false}
+  evidence:
+    - ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/smoke_result.json
+    - ActiveLearning/diagnostics/sc_integrator_evaluator_v1/nominal_smoke_0662/physical_attempt_ledger.jsonl
+  restrictions: [historical_nominal_only, no_retry, no_k_target_claim, no_performance_spec_claim]

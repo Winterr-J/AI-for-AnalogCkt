@@ -1,0 +1,42 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: LDO
+  template_version: ldo_v1
+  active_metrics: []  # An experiment must select and project its own metrics.
+  metrics:
+    output_voltage_error:
+      name: output_voltage_error
+      unit: dimensionless
+      direction: minimize
+      preference: lower_is_better
+      calculation: abs(VOUT_nom - Vtarget) / abs(Vtarget)
+    line_regulation_v_per_v:
+      name: line_regulation_v_per_v
+      unit: V/V
+      direction: minimize
+      preference: lower_is_better
+      calculation: abs(Delta VOUT / Delta VIN) at fixed external load
+    load_regulation_ohm:
+      name: load_regulation_ohm
+      unit: ohm
+      direction: minimize
+      preference: lower_is_better
+      calculation: abs(Delta VOUT / Delta ILOAD_external)
+    dropout_voltage_v:
+      name: dropout_voltage_v
+      unit: V
+      direction: minimize
+      preference: lower_is_better
+      calculation: VIN - VOUT at the configured relative-output-drop boundary
+    iq_main_no_load_a:
+      name: iq_main_no_load_a
+      unit: A
+      direction: minimize
+      preference: lower_is_better
+      calculation: negative main voltage-source branch current with no external output load
+    psrr_db:
+      name: psrr_db
+      unit: dB
+      direction: maximize
+      preference: higher_is_better
+      calculation: 20 * log10(abs(VIN_ac / VOUT_ac)) at configured frequency

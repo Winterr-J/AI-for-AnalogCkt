@@ -1,0 +1,40 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: voltage_reference
+  template_version: book625_v1
+  active_metrics:
+    - reference_voltage_relative_error
+    - temperature_coefficient_ppm_per_c
+  metrics:
+    reference_voltage_v:
+      name: reference_voltage_v
+      unit: V
+      role: diagnostic
+      description: Signed nominal voltage at VOUT1 relative to ground at 25 C.
+      calculation: V(VOUT1,25 C) - V(0,25 C)
+    reference_voltage_relative_error:
+      name: reference_voltage_relative_error
+      unit: dimensionless
+      direction: minimize
+      preference: lower_is_better
+      description: Absolute distance of nominal VREF from explicit target, divided by absolute target.
+      calculation: abs(reference_voltage_v - reference_voltage_target_v) / abs(reference_voltage_target_v)
+      required_configuration: reference_voltage_target_v
+      validity_requirements:
+        - explicit nonzero reference voltage target
+        - valid nominal voltage measurement
+    temperature_coefficient_ppm_per_c:
+      name: temperature_coefficient_ppm_per_c
+      unit: ppm_per_c
+      direction: minimize
+      preference: lower_is_better
+      description: Full-range box temperature coefficient over the configured sweep.
+      calculation: reference_voltage_peak_to_peak_v / (abs(reference_voltage_v) * 165 C) * 1e6
+      validity_requirements:
+        - complete configured temperature sweep
+        - valid nominal voltage measurement
+    reference_voltage_peak_to_peak_v:
+      name: reference_voltage_peak_to_peak_v
+      unit: V
+      role: diagnostic
+      description: Maximum minus minimum VREF over all 34 configured temperatures.

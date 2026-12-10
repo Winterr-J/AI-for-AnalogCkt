@@ -1,0 +1,19 @@
+FILTER LPF V1 DESIGN GUIDANCE
+
+This is a fixed-topology low-pass Filter. Use only the optimization variables,
+units, positivity rules, admissible bounds, measured history, and target_specs
+provided above. The active circuit_info supplies the functional subtype and
+fixed testbench/measurement contract. Do not assume that every Filter has the
+same variable names or the same numerical target.
+
+For the reviewed passive first-order RC LPF, the ideal cutoff is approximately
+fc = 1 / (2*pi*R*C). This is directional physical guidance only: coupled R/C
+changes alter the time constant, and the real SPICE evaluator is authoritative.
+Use the measured history to decide whether a local move improves the joint
+cutoff-error, passband-gain, and stopband-attenuation constraints. Do not treat
+an analytically estimated cutoff as a measured performance result.
+
+Preserve the existing topology, input/output transfer, AC measurement
+frequencies, DC operating conditions, and all non-optimization parameters.
+Return exactly the generic JSON-only x_seed schema with every runtime
+optimization parameter name once and no extra fields.

@@ -1,0 +1,44 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: PA
+  template_version: pa_v1
+  active_metrics:
+    - voltage_gain
+    - output_power_w
+    - dc_supply_power_w
+    - efficiency
+  metrics:
+    voltage_gain:
+      name: voltage_gain
+      unit: V/V
+      direction: maximize
+      description: Large-signal fundamental output-to-input RMS voltage ratio at the reviewed drive frequency.
+      required_analysis: [Transient]
+    output_power_w:
+      name: output_power_w
+      unit: W
+      direction: maximize
+      description: Sum of fundamental power delivered to the reviewed resistive load boundary.
+      required_analysis: [Transient]
+    dc_supply_power_w:
+      name: dc_supply_power_w
+      unit: W
+      direction: minimize
+      description: Mean DC power drawn from sources explicitly classified as dc_supply in the reviewed fixture.
+      required_analysis: [Transient]
+    efficiency:
+      name: efficiency
+      unit: ratio
+      range: [0, 1]
+      direction: maximize
+      description: Fundamental output power divided by positive DC supply power.
+      required_analysis: [Transient]
+    thd:
+      name: thd
+      enabled_in_v1: false
+      optional: true
+      unit: ratio
+      range: [0, 1]
+      direction: minimize
+      description: Optional harmonic-distortion diagnostic; available only when enabled in the reviewed measurement configuration.
+      required_analysis: [Transient]

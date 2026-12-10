@@ -1,0 +1,13 @@
+Predict the measured OpAmp performance for every NEW candidate from the supplied historical SPICE measurements. Return numerical point estimates, not simulation results or feasibility decisions. Do not change candidate parameters or steer predictions toward target thresholds.
+
+Circuit and fixed conditions: {circuit_info}
+Metric definitions and units: {performance_definitions}
+
+Historical pool (each measured sample appears once): {historical_pool}
+Prediction cases: {prediction_cases}
+
+For each case, neighbors are ordered nearest first and refer to historical_pool IDs. Use every referenced neighbor's measured metrics and params. comparison_to_candidate is specific to that candidate-neighbor pair: absolute_delta means candidate minus neighbor; relative_ratio is candidate/neighbor for positive values; magnitude_ratio compares magnitudes for negative values; same describes nonnumeric values. Candidate and neighbor values are in their params objects. Infer local parameter-dependent changes rather than copying a neighbor's entire metric vector. Do not assume proximity implies identical performance or globally monotonic effects.
+
+Use the formal return-ratio definitions in metric metadata. low_frequency_open_loop_gain_db is the low-frequency formal open-loop magnitude in dB; unity_gain_frequency_hz is the first valid descending 0-dB crossing of the formal Mode-2 return ratio in Hz; phase_margin_deg is the formal loop-gain phase margin at that same crossing. Do not substitute closed-loop gain, another crossing, or another phase convention.
+
+Output JSON only: {"predictions":[{"candidate_id":"<exact candidate ID>","predicted_metrics":{"<each requested metric>":0.0}}]}. Include each candidate_id exactly once and every requested metric as a finite number. No reasoning, uncertainty, confidence, extra candidates, or explanations.

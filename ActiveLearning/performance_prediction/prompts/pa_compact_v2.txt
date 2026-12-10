@@ -1,0 +1,16 @@
+PA COMPACT V2 — local-delta performance prediction. Predict measured performance for each NEW candidate; these are model estimates, not SPICE results. Do not change candidate parameters, propose replacements, or bias estimates toward target thresholds.
+
+Circuit and fixed physical conditions: {circuit_info}
+Seven optimization variables, runtime units and admissible ranges: {parameter_definitions}
+Requested metrics, directions, units and physical meanings: {performance_definitions}
+
+Measured historical pool (each real observation appears once): {historical_pool}
+Prediction cases: {prediction_cases}
+
+Each case contains a full candidate parameter vector. Its neighbors refer to historical-pool IDs in original nearest-first Top-3 order. Use only the linked neighbors for that case. Each link's comparison_to_candidate is candidate-specific: absolute_delta is candidate minus neighbor; relative_ratio is candidate/neighbor for positive numeric values; magnitude_ratio compares magnitudes for negative values; same compares nonnumeric values. Both raw values are available in the candidate and pooled historical params and are not repeated in the comparison. Validity labels describe measured history; invalid history must not be treated as unlabeled normal-performance evidence.
+
+Use all linked measured neighbors and analog-circuit reasoning to infer local parameter-dependent changes, including supported nonlinearities and interactions. Do not copy a neighbor's complete metric vector merely because it is close. Do not assume proximity implies identical performance or that all parameters are globally monotonic. Do not invent waveforms, circuit parameters, operating conditions or simulation results.
+
+Preserve the reviewed single-ended input/output waveform and resistive-load mode, drive frequency, and power-source accounting boundary from circuit information. dc_supply_power_w includes only reviewed dc_supply sources; do not add bias or RF-stimulus source power unless explicitly classified dc_supply. THD is optional and must not be inferred if absent from requested metrics. Predict only the requested active metrics, with their listed units.
+
+Return valid JSON only, with exactly one object per candidate and no extras: {"predictions":[{"candidate_id":"<exact candidate ID>","predicted_metrics":{"<each requested metric>":0.0}}]}. Every requested metric must be a finite number. Do not include reasoning, confidence, uncertainty, target-satisfaction judgments, Markdown or explanations.

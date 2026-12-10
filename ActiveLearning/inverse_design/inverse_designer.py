@@ -102,15 +102,27 @@ def propose_inverse_design_seed(
     if target_specs is None or target_specs == {}:
         raise ValueError("target_specs are required for inverse design")
 
+    prompt_records = records
+    if circuit_info.get("circuit_type") == "Mixer":
+        # Retain invalid outcomes in the AL ledger/validity memory, but never
+        # present them as unlabeled performance exemplars or the best anchor.
+        prompt_records = [record for record in records
+                          if record.get("status", {}).get("functional_valid") is True]
+    if (circuit_info.get("circuit_type") == "SCAmplifier"
+            and circuit_info.get("prompt_version") == "sc_amplifier_compact_v1"):
+        from ActiveLearning.sc_amplifier_prompt_v1 import records_for_gain_target
+
+        prompt_records = records_for_gain_target(records, circuit_info)
+
     selected_context, context_diagnostics = select_inverse_design_context(
-        records,
+        prompt_records,
         target_specs,
         k=context_k,
         lambda_weight=mmr_lambda,
         parameter_template=parameter_template,
         return_diagnostics=True,
     )
-    best_known_anchor = select_best_known_anchor(records, target_specs)
+    best_known_anchor = select_best_known_anchor(prompt_records, target_specs)
     inverse_input = build_inverse_design_input(
         context_samples=selected_context,
         circuit_info=circuit_info,
@@ -118,7 +130,20 @@ def propose_inverse_design_seed(
         target_specs=target_specs,
         best_known_anchor=best_known_anchor,
     )
-    prompt = build_inverse_design_prompt(inverse_input)
+    if (circuit_info.get("circuit_type") == "SCIntegrator"
+            and circuit_info.get("prompt_version") == "sc_integrator_v2"):
+        from ActiveLearning.sc_integrator_prompt_v2 import build_inverse_prompt
+
+        prompt = build_inverse_prompt(
+            inverse_input, selected_context, best_known_anchor, records, circuit_info,
+        )
+    elif (circuit_info.get("circuit_type") == "SCAmplifier"
+          and circuit_info.get("prompt_version") == "sc_amplifier_compact_v1"):
+        from ActiveLearning.sc_amplifier_prompt_v1 import build_inverse_prompt
+
+        prompt = build_inverse_prompt(inverse_input, circuit_info, parameter_template)
+    else:
+        prompt = build_inverse_design_prompt(inverse_input)
     if llm_client is None:
         raw_response = call_inverse_design_llm(
             prompt,
@@ -128,6 +153,22 @@ def propose_inverse_design_seed(
     else:
         raw_response = llm_client(prompt)
     x_seed = _parse_x_seed(raw_response)
+    if circuit_info.get("circuit_type") == "SampleHold":
+        expected = set(parameter_template["optimization_space"]["variables"])
+        if set(x_seed) != expected:
+            raise ValueError(
+                "SampleHold inverse-design seed must contain exactly the runtime parameters"
+            )
+    if circuit_info.get("circuit_type") == "SCAmplifier":
+        expected = set(parameter_template["optimization_space"]["variables"])
+        if set(x_seed) != expected:
+            raise ValueError(
+                "SCAmplifier inverse-design seed must contain exactly the 20 runtime parameters"
+            )
+    if circuit_info.get("configuration_id") == "book625_ideal_current_core_fixed150u_v1":
+        expected = set(parameter_template["optimization_space"]["variables"])
+        if set(x_seed) != expected:
+            raise ValueError("Book625 inverse-design seed must contain exactly R0/R1/R2")
     parameter_result = validate_parameters(x_seed, parameter_template)
     if parameter_result["parameter_valid"] is True:
         seed_vector = parameter_to_similarity_vector(x_seed, parameter_template)

@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import importlib.metadata
 import json
 import math
+import os
+import platform
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
@@ -54,6 +58,13 @@ _OPAMP_METRICS = (
     "unity_gain_frequency_hz",
     "phase_margin_deg",
 )
+_SC_INTEGRATOR_METRICS = (
+    "integration_step_error_v",
+    "accumulation_error_v",
+    "zero_input_drift_v_per_cycle",
+    "step_consistency_v",
+    "virtual_ground_error_v",
+)
 _OPAMP_FAILURE_TAXONOMY = (
     "parameter_invalid",
     "native_op_failed",
@@ -92,6 +103,26 @@ _PROFILING_HANDLERS = {
         circuit_type="OpAmp",
         metric_names=_OPAMP_METRICS,
         schema_version="opamp_spice_profiling_v1",
+    ),
+    "VoltageReference": ProfilingHandler(
+        circuit_type="VoltageReference",
+        metric_names=("reference_voltage_v", "reference_voltage_peak_to_peak_v", "temperature_coefficient_ppm_per_c"),
+        schema_version="voltage_reference_profiling_v1",
+    ),
+    "LDO": ProfilingHandler(
+        circuit_type="LDO",
+        metric_names=(),  # Resolved from the experiment's selected scalar metrics.
+        schema_version="ldo_selected_metric_profiling_v1",
+    ),
+    "SCIntegrator": ProfilingHandler(
+        circuit_type="SCIntegrator",
+        metric_names=_SC_INTEGRATOR_METRICS,
+        schema_version="sc_integrator_profiling_v1",
+    ),
+    "SCAmplifier": ProfilingHandler(
+        circuit_type="SCAmplifier",
+        metric_names=("sampled_gain_signed", "gain_error", "output_headroom_v"),
+        schema_version="sc_amplifier_profiling_pilot_v1",
     ),
 }
 
@@ -489,17 +520,172 @@ def _evaluate_opamp_point(
     return record
 
 
+def _evaluate_sc_integrator_point(
+    sample: Mapping[str, Any],
+    runtime: Any,
+    evaluator: Any,
+    functional_validator: Any,
+) -> dict[str, Any]:
+    """Evaluate one profiling point through the shared structured V1 core."""
+
+    params = dict(sample["params"])
+    valid = validate_parameters(params, runtime.param_template)
+    record = {
+        "sample_id": str(sample["sample_id"]),
+        "params": params,
+        "normalized_params": dict(sample.get("normalized_params") or {}),
+        "metrics": {name: None for name in _SC_INTEGRATOR_METRICS},
+        "metric_status": {name: "not_evaluated" for name in _SC_INTEGRATOR_METRICS},
+        "status": {
+            "parameter_valid": bool(valid["parameter_valid"]),
+            "simulation_valid": False,
+            "measurement_valid": False,
+            "functional_valid": False,
+            "functional_status": "invalid",
+            "meets_spec": None,
+            "spec_evaluated": False,
+        },
+        "failure_reasons": list(valid["violations"]),
+        "diagnostics": {},
+        "native_simulator_attempts": 0,
+        "native_simulator_returns": 0,
+        "evaluation_wall_time_seconds": 0.0,
+    }
+    if not valid["parameter_valid"]:
+        return record
+    started = perf_counter()
+    try:
+        evaluation = _invoke_opamp_evaluator(evaluator, params)
+        validation = dict(
+            _invoke_opamp_validator(functional_validator, params, evaluation)
+        )
+    except Exception as error:
+        record["evaluation_wall_time_seconds"] = perf_counter() - started
+        record["failure_reasons"] = [f"{type(error).__name__}: {error}"]
+        return record
+    record["evaluation_wall_time_seconds"] = perf_counter() - started
+    evaluation_payload = _record_mapping(evaluation)
+    diagnostics = _record_mapping(validation.get("diagnostics"))
+    record["metrics"] = dict(validation.get("metrics") or {})
+    record["metric_status"] = dict(
+        evaluation_payload.get("metric_status")
+        or {name: "not_evaluated" for name in _SC_INTEGRATOR_METRICS}
+    )
+    record["status"] = dict(validation.get("status") or {})
+    record["failure_reasons"] = list(validation.get("failure_reasons") or [])
+    record["diagnostics"] = diagnostics
+    record["native_simulator_attempts"] = int(
+        diagnostics.get("native_simulator_attempts") or 0
+    )
+    record["native_simulator_returns"] = int(
+        diagnostics.get("native_simulator_returns") or 0
+    )
+    return record
+
+
 def run_spice_profile(
     runtime: Any,
     sampled_points: Sequence[Mapping[str, Any]],
     *,
     evaluator: Any | None = None,
     functional_validator: Any | None = None,
+    target_specs: Mapping[str, Any] | None = None,
     progress: Callable[[int, int], None] | None = None,
+    sc_integrator_nominal_reference: Mapping[str, Any] | None = None,
+    sc_integrator_record_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Evaluate sampled points and a separate nominal reference point."""
 
     handler = resolve_profiling_handler(runtime.circuit_type)
+    if handler.circuit_type == "SCAmplifier":
+        raise ValueError("SCAmplifier Profiling requires the frozen circuit_0269 pilot runner")
+    if handler.circuit_type == "VoltageReference":
+        raise ValueError("VoltageReference requires configuration-aware run_voltage_reference_profile")
+    if handler.circuit_type == "LDO":
+        from ActiveLearning.InitializeD0.evaluator.ldo_selection import compile_runtime_ldo_selection
+
+        selection = compile_runtime_ldo_selection(runtime)
+        specs = selection.target_specs if target_specs is None else dict(target_specs)
+        if specs != selection.target_specs:
+            raise ValueError("LDO profiling targets differ from selected metrics")
+        ldo_evaluator = evaluator or runtime.create_evaluator()
+        ldo_validator = functional_validator or runtime.create_functional_validator()
+
+        def measure(sample):
+            params = dict(sample["params"])
+            valid = validate_parameters(params, runtime.param_template)
+            record = {
+                "sample_id": str(sample["sample_id"]), "params": params,
+                "normalized_params": dict(sample.get("normalized_params") or {}),
+                "candidate_index": sample.get("candidate_index"),
+                "sampling_seed": sample.get("sampling_seed"),
+                "reference_kind": sample.get("reference_kind", "sampled_candidate"),
+                "metrics": {name: None for name in selection.plan.selected_metrics},
+                "metric_status": {name: "NOT_EVALUATED" for name in selection.plan.selected_metrics},
+                "status": {"parameter_valid": bool(valid["parameter_valid"]),
+                           "simulation_valid": None, "functional_valid": False,
+                           "measurement_valid": False,
+                           "meets_spec": None if not specs else False},
+                "failure_reasons": [], "diagnostics": {},
+                "analysis_count": {"op": None, "ac": None},
+                "completed_backend_calls": {"op": None, "ac": None},
+                "native_run_attempts": None,
+                "native_run_returns": None,
+                "evaluation_wall_time_seconds": None,
+            }
+            if sample.get("sampling_group") is not None:
+                record.update({key: sample.get(key) for key in (
+                    "sampling_group", "perturbation_description",
+                    "nominal_reference_source", "physical_params",
+                )})
+            if not valid["parameter_valid"]:
+                record["failure_reasons"] = list(valid["violations"])
+                return record
+            if (record.get("physical_params") is None
+                    and runtime.testbench_config.get("profiling_sampling")
+                    and getattr(runtime, "candidate_builder", None) is not None):
+                record["physical_params"] = runtime.candidate_builder.expand_candidate(params)
+            started = perf_counter()
+            try:
+                evaluation = ldo_evaluator.evaluate(params)
+                validation = ldo_validator.validate(
+                    params, evaluation, target_specs=specs if specs else None,
+                )
+            except Exception as error:
+                record["evaluation_wall_time_seconds"] = perf_counter() - started
+                record["status"]["simulation_valid"] = False
+                record["failure_reasons"] = [f"{type(error).__name__}: {error}"]
+                return record
+            record["evaluation_wall_time_seconds"] = perf_counter() - started
+            record["metrics"] = dict(validation["metrics"])
+            record["status"] = dict(validation["status"])
+            record["analysis_count"] = dict(evaluation.diagnostics.get("analysis_count") or {})
+            record["completed_backend_calls"] = dict(evaluation.diagnostics.get("completed_backend_calls") or {})
+            record["native_run_attempts"] = evaluation.diagnostics.get("native_run_attempts")
+            record["native_run_returns"] = evaluation.diagnostics.get("native_run_returns")
+            record["metric_status"] = {
+                name: evaluation.metric_status[name] for name in selection.plan.selected_metrics
+            }
+            record["failure_reasons"] = list(validation.get("failure_reasons") or [])
+            record["diagnostics"] = dict(validation.get("diagnostics") or {})
+            return record
+
+        records = []
+        total = len(sampled_points)
+        for index, sample in enumerate(sampled_points, start=1):
+            records.append(measure(sample))
+            if progress is not None:
+                progress(index, total)
+        nominal = measure({
+            "sample_id": "nominal_reference", "normalized_params": {},
+            "reference_kind": "nominal_reference",
+            "sampling_group": "nominal_reference" if runtime.testbench_config.get("profiling_sampling") else None,
+            "perturbation_description": "unchanged approved nominal" if runtime.testbench_config.get("profiling_sampling") else None,
+            "nominal_reference_source": runtime.testbench_config.get("profiling_sampling", {}).get("nominal_reference_source"),
+            "sampling_seed": sampled_points[0].get("sampling_seed") if sampled_points else None,
+            "params": {item.name: float(item.nominal) for item in runtime.runtime_parameters},
+        })
+        return records, nominal
     if handler.circuit_type == "OpAmp":
         opamp_evaluator = evaluator or runtime.create_evaluator()
         opamp_validator = functional_validator or runtime.create_functional_validator()
@@ -530,6 +716,41 @@ def run_spice_profile(
             opamp_evaluator,
             opamp_validator,
         )
+        return records, nominal
+
+    if handler.circuit_type == "SCIntegrator":
+        if target_specs:
+            raise ValueError(
+                "SCIntegrator profiling is target-free; K_target and S0 belong to D0/AL"
+            )
+        sc_evaluator = evaluator or runtime.create_evaluator()
+        sc_validator = functional_validator or runtime.create_functional_validator()
+        records = []
+        total = len(sampled_points)
+        for index, sample in enumerate(sampled_points, start=1):
+            record = _evaluate_sc_integrator_point(
+                sample, runtime, sc_evaluator, sc_validator,
+            )
+            records.append(record)
+            if sc_integrator_record_callback is not None:
+                sc_integrator_record_callback(record)
+            if progress is not None:
+                progress(index, total)
+        nominal = (dict(sc_integrator_nominal_reference)
+                   if sc_integrator_nominal_reference is not None else
+                   _evaluate_sc_integrator_point(
+                       {
+                           "sample_id": "nominal_reference",
+                           "params": {
+                               parameter.name: float(parameter.nominal)
+                               for parameter in runtime.runtime_parameters
+                           },
+                           "normalized_params": {},
+                       },
+                       runtime,
+                       sc_evaluator,
+                       sc_validator,
+                   ))
         return records, nominal
 
     current_mirror_evaluator = evaluator or evaluate_current_mirror
@@ -1295,12 +1516,116 @@ def analyze_profile(
     """Dispatch shared profiling records to circuit-specific summary logic."""
 
     handler = resolve_profiling_handler(circuit_type)
+    if handler.circuit_type == "SCAmplifier":
+        raise ValueError("SCAmplifier summary requires the frozen circuit_0269 pilot runner")
+    if handler.circuit_type == "VoltageReference":
+        raise ValueError("VoltageReference requires configuration-aware analyze_records")
+    if handler.circuit_type == "LDO":
+        names = list((records[0] if records else nominal_record)["metrics"])
+        valid = [row for row in records if row["status"].get("functional_valid") is True]
+        distributions = {}
+        for name in names:
+            values = [float(row["metrics"][name]) for row in valid
+                      if row["metrics"].get(name) is not None
+                      and math.isfinite(float(row["metrics"][name]))]
+            distributions[name] = _distribution(values) if values else None
+        all_rows = [*records, nominal_record]
+        return {
+            "analysis_status": "selected_metric_profile_only",
+            "circuit_type": "LDO", "selected_metrics": names,
+            "total_samples": len(records), "functional_valid_samples": len(valid),
+            "simulation_valid_samples": sum(row["status"].get("simulation_valid") is True for row in records),
+            "measurement_valid_samples": sum(row["status"].get("measurement_valid") is True for row in records),
+            "meets_spec_samples": (
+                None if all(row["status"].get("meets_spec") is None for row in records)
+                else sum(row["status"].get("meets_spec") is True for row in records)
+            ),
+            "analysis_count": {
+                kind: sum(int(row.get("analysis_count", {}).get(kind) or 0) for row in all_rows)
+                for kind in ("op", "ac")
+            },
+            "analysis_count_semantics": "attempted_backend_calls_not_completed_solver_analyses",
+            "completed_backend_calls": {
+                kind: sum(int((row.get("completed_backend_calls") or {}).get(kind) or 0) for row in all_rows)
+                for kind in ("op", "ac")
+            },
+            "native_run_attempts": (
+                {kind: sum(int(row["native_run_attempts"][kind]) for row in all_rows
+                           if row.get("native_run_attempts") is not None)
+                 for kind in ("op", "ac")}
+                if all(row.get("native_run_attempts") is not None
+                       for row in all_rows if row["status"].get("parameter_valid") is True)
+                else None
+            ),
+            "native_run_returns": (
+                {kind: sum(int(row["native_run_returns"][kind]) for row in all_rows
+                           if row.get("native_run_returns") is not None)
+                 for kind in ("op", "ac")}
+                if all(row.get("native_run_returns") is not None
+                       for row in all_rows if row["status"].get("parameter_valid") is True)
+                else None
+            ),
+            "unknown_analysis_count_records": sum(
+                any(row.get("analysis_count", {}).get(kind) is None for kind in ("op", "ac"))
+                for row in all_rows if row["status"].get("parameter_valid") is True
+            ),
+            "metric_distributions": distributions,
+            "nominal_reference": dict(nominal_record),
+            "total_profiling_wall_time_seconds": total_wall_time_seconds,
+            "performance_target_selected": False,
+        }
     if handler.circuit_type == "OpAmp":
         return _analyze_opamp_profile(
             records,
             nominal_record,
             total_wall_time_seconds=total_wall_time_seconds,
         )
+    if handler.circuit_type == "SCIntegrator":
+        valid = [
+            row for row in records
+            if row["status"].get("functional_valid") is True
+        ]
+        distributions = {}
+        for name in handler.metric_names:
+            values = [
+                float(row["metrics"][name])
+                for row in valid
+                if row["metrics"].get(name) is not None
+                and math.isfinite(float(row["metrics"][name]))
+            ]
+            distributions[name] = _distribution(values) if values else None
+        return {
+            "analysis_status": (
+                "target_free_profile_complete"
+                if valid else "no_functional_valid_samples"
+            ),
+            "circuit_type": "SCIntegrator",
+            "selected_metrics": list(handler.metric_names),
+            "total_samples": len(records),
+            "parameter_valid_samples": sum(
+                row["status"].get("parameter_valid") is True for row in records
+            ),
+            "simulation_valid_samples": sum(
+                row["status"].get("simulation_valid") is True for row in records
+            ),
+            "measurement_valid_samples": sum(
+                row["status"].get("measurement_valid") is True for row in records
+            ),
+            "functional_valid_samples": len(valid),
+            "metric_distributions": distributions,
+            "nominal_reference": dict(nominal_record),
+            "total_profiling_wall_time_seconds": total_wall_time_seconds,
+            "native_simulator_attempts": sum(
+                int(row.get("native_simulator_attempts") or 0)
+                for row in (*records, nominal_record)
+            ),
+            "native_simulator_returns": sum(
+                int(row.get("native_simulator_returns") or 0)
+                for row in (*records, nominal_record)
+            ),
+            "performance_target_selected": False,
+            "target_dependent_metrics_evaluated": False,
+        }
     return _analyze_current_mirror_profile(records, nominal_record)
 
 
@@ -1380,6 +1705,103 @@ def _write_opamp_csv(
             writer.writerow(row)
 
 
+def _write_ldo_csv(path, records, parameter_names, metric_names):
+    local = any(record.get("sampling_group") for record in records)
+    physical_names = list((records[0].get("physical_params") or {})) if records and local else []
+    fields = ["sample_id", "candidate_index", "sampling_seed", "reference_kind",
+              *(["sampling_group", "perturbation_description", "nominal_reference_source"] if local else []),
+              "parameter_valid", "simulation_valid", "measurement_valid", "functional_valid",
+              "meets_spec", "op_analyses", "ac_analyses", "evaluation_wall_time_seconds", *metric_names,
+              *(["completed_op_calls", "completed_ac_calls", "native_op_attempts", "native_op_returns",
+                 "native_ac_attempts", "native_ac_returns"] if local else []),
+              *(f"metric_status_{name}" for name in metric_names),
+              "failure_reasons", *(f"param_{name}" for name in parameter_names),
+              *(f"physical_{name}" for name in physical_names),
+              *(f"normalized_{name}" for name in parameter_names)]
+    with path.open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for record in records:
+            row = {"sample_id": record["sample_id"],
+                   "candidate_index": record.get("candidate_index"),
+                   "sampling_seed": record.get("sampling_seed"),
+                   "reference_kind": record.get("reference_kind"),
+                   **({"sampling_group": record.get("sampling_group"),
+                       "perturbation_description": record.get("perturbation_description"),
+                       "nominal_reference_source": record.get("nominal_reference_source"),
+                       "completed_op_calls": (record.get("completed_backend_calls") or {}).get("op"),
+                       "completed_ac_calls": (record.get("completed_backend_calls") or {}).get("ac"),
+                       "native_op_attempts": (record.get("native_run_attempts") or {}).get("op"),
+                       "native_op_returns": (record.get("native_run_returns") or {}).get("op"),
+                       "native_ac_attempts": (record.get("native_run_attempts") or {}).get("ac"),
+                       "native_ac_returns": (record.get("native_run_returns") or {}).get("ac")}
+                      if local else {}),
+                   **{name: record["status"].get(name) for name in fields if name in record["status"]},
+                   "op_analyses": (record.get("analysis_count") or {}).get("op"),
+                   "ac_analyses": (record.get("analysis_count") or {}).get("ac"),
+                   "evaluation_wall_time_seconds": record.get("evaluation_wall_time_seconds"),
+                   **record["metrics"],
+                   **{f"metric_status_{name}": record["metric_status"].get(name)
+                      for name in metric_names},
+                   "failure_reasons": ";".join(record["failure_reasons"]),
+                   **{f"param_{name}": record["params"].get(name) for name in parameter_names},
+                   **{f"physical_{name}": (record.get("physical_params") or {}).get(name)
+                      for name in physical_names},
+                   **{f"normalized_{name}": record["normalized_params"].get(name)
+                      for name in parameter_names}}
+            writer.writerow(row)
+
+
+def _write_sc_integrator_csv(
+    path: Path,
+    records: Sequence[Mapping[str, Any]],
+    parameter_names: Sequence[str],
+) -> None:
+    fields = [
+        "sample_id", "parameter_valid", "simulation_valid", "measurement_valid",
+        "functional_valid", "functional_status", "meets_spec", "spec_evaluated",
+        *_SC_INTEGRATOR_METRICS,
+        *(f"metric_status_{name}" for name in _SC_INTEGRATOR_METRICS),
+        "native_simulator_attempts", "native_simulator_returns",
+        "evaluation_wall_time_seconds", "failure_reasons",
+        *(f"param_{name}" for name in parameter_names),
+        *(f"normalized_{name}" for name in parameter_names),
+    ]
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for record in records:
+            row = {
+                "sample_id": record["sample_id"],
+                **{
+                    name: record["status"].get(name)
+                    for name in (
+                        "parameter_valid", "simulation_valid", "measurement_valid",
+                        "functional_valid", "functional_status", "meets_spec",
+                        "spec_evaluated",
+                    )
+                },
+                **record["metrics"],
+                **{
+                    f"metric_status_{name}": record["metric_status"].get(name)
+                    for name in _SC_INTEGRATOR_METRICS
+                },
+                "native_simulator_attempts": record.get("native_simulator_attempts"),
+                "native_simulator_returns": record.get("native_simulator_returns"),
+                "evaluation_wall_time_seconds": record.get("evaluation_wall_time_seconds"),
+                "failure_reasons": ";".join(record.get("failure_reasons") or []),
+                **{
+                    f"param_{name}": record["params"].get(name)
+                    for name in parameter_names
+                },
+                **{
+                    f"normalized_{name}": record["normalized_params"].get(name)
+                    for name in parameter_names
+                },
+            }
+            writer.writerow(row)
+
+
 def save_profile_artifacts(
     runtime: Any,
     records: Sequence[Mapping[str, Any]],
@@ -1390,17 +1812,36 @@ def save_profile_artifacts(
     functional_validator_note: str | None = None,
     output_root: str | Path = _DEFAULT_OUTPUT_ROOT,
 ) -> tuple[Path, Path]:
+    handler = resolve_profiling_handler(runtime.circuit_type)
+    if handler.circuit_type == "SCAmplifier":
+        raise ValueError("SCAmplifier artifacts require the frozen circuit_0269 pilot runner")
+    if handler.circuit_type == "VoltageReference":
+        raise ValueError("VoltageReference requires configuration-aware artifacts")
     root = Path(output_root)
     root.mkdir(parents=True, exist_ok=True)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     stem = f"{runtime.circuit_id}_profiling_{run_id}"
     csv_path = root / f"{stem}.csv"
+    jsonl_path = root / f"{stem}.jsonl"
     summary_path = root / f"{stem}_summary.json"
+    local_ldo = handler.circuit_type == "LDO" and bool(
+        runtime.testbench_config.get("profiling_sampling"))
+    manifest_path = root / f"{stem}_candidates.json"
+    if handler.circuit_type == "LDO" and any(
+        path.exists() for path in (csv_path, jsonl_path, summary_path)
+        + ((manifest_path,) if local_ldo else ())):
+        raise FileExistsError("LDO profiling output already exists")
     space = _parameter_space(runtime)
     parameter_names = [parameter["name"] for parameter in space]
-    handler = resolve_profiling_handler(runtime.circuit_type)
-    if handler.circuit_type == "OpAmp":
+    if handler.circuit_type == "LDO":
+        _write_ldo_csv(csv_path, records, parameter_names, analysis["selected_metrics"])
+        with jsonl_path.open("x", encoding="utf-8") as stream:
+            for record in (*records, analysis["nominal_reference"]):
+                stream.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    elif handler.circuit_type == "OpAmp":
         _write_opamp_csv(csv_path, records, parameter_names)
+    elif handler.circuit_type == "SCIntegrator":
+        _write_sc_integrator_csv(csv_path, records, parameter_names)
     else:
         _write_current_mirror_csv(csv_path, records, parameter_names)
     payload = {
@@ -1418,7 +1859,10 @@ def save_profile_artifacts(
             "sobol_policy": (
                 "generate the smallest power-of-two Sobol block covering the request, then retain the first requested samples"
                 if str(sampler).casefold() == "sobol"
-                else "seeded NumPy random sampling"
+                else ("six one-factor local +/-5% points plus six seeded scrambled Sobol Stage B points"
+                      if handler.circuit_type == "SCIntegrator" and sampler == "local_5pct_and_sobol"
+                      else ("approved nominal-centered 8+8+8 LDO local design"
+                            if local_ldo else "seeded NumPy random sampling"))
             ),
         },
         "parameter_space": space,
@@ -1430,12 +1874,47 @@ def save_profile_artifacts(
         **dict(analysis),
         "artifacts": {"csv": str(csv_path.resolve())},
     }
+    if handler.circuit_type == "LDO":
+        from ActiveLearning.InitializeD0.evaluator.ldo_selection import compile_runtime_ldo_selection
+
+        selection = compile_runtime_ldo_selection(runtime)
+        definitions = selection.performance_template["performance_template"]["metrics"]
+        provenance = runtime.param_template.get("provenance") or {}
+        payload["parameter_space_identity"] = {
+            key: provenance.get(key)
+            for key in ("stage_ab_proposal_sha256", "stage_ab_approval_sha256", "candidate_expansion_schema")
+        }
+        payload["parameter_order"] = parameter_names
+        payload["selected_metric_definitions"] = {
+            name: {"unit": definitions[name]["unit"], "direction": definitions[name]["direction"]}
+            for name in analysis["selected_metrics"]
+        }
+        payload["artifacts"]["jsonl"] = str(jsonl_path.resolve())
+        if local_ldo:
+            candidate_manifest = {
+                "schema_version": "ldo_l5b3_candidates_v1",
+                "config_sha256": runtime.testbench_config["profiling_config_sha256"],
+                "sampling": runtime.testbench_config["profiling_sampling"],
+                "candidates": [
+                    {key: record.get(key) for key in (
+                        "sample_id", "sampling_group", "perturbation_description",
+                        "nominal_reference_source", "params", "physical_params", "normalized_params")}
+                    for record in records
+                ],
+            }
+            with manifest_path.open("x", encoding="utf-8") as stream:
+                json.dump(candidate_manifest, stream, indent=2, ensure_ascii=False)
+            payload["artifacts"]["candidate_manifest"] = str(manifest_path.resolve())
     if functional_validator_note:
         payload["functional_validator_note"] = str(functional_validator_note)
-    summary_path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    if handler.circuit_type == "LDO":
+        with summary_path.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        summary_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
     return csv_path.resolve(), summary_path.resolve()
 
 
@@ -1529,10 +2008,194 @@ def _print_opamp_summary(
 
 def _print_summary(summary: Mapping[str, Any], csv_path: Path, json_path: Path) -> None:
     handler = resolve_profiling_handler(str(summary["circuit_type"]))
-    if handler.circuit_type == "OpAmp":
+    if handler.circuit_type == "LDO":
+        print(f"LDO selected-metric profiling: {summary['total_samples']} samples")
+        print(f"CSV: {csv_path}")
+        print(f"JSON: {json_path}")
+    elif handler.circuit_type == "OpAmp":
         _print_opamp_summary(summary, csv_path, json_path)
+    elif handler.circuit_type == "SCIntegrator":
+        print(f"SCIntegrator target-free profiling: {summary['total_samples']} samples")
+        print(f"functional_valid: {summary['functional_valid_samples']}")
+        print("No K_target or performance target was selected.")
+        print(f"CSV: {csv_path}")
+        print(f"JSON: {json_path}")
     else:
         _print_current_mirror_summary(summary, csv_path, json_path)
+
+
+def _configure_ldo_measurement_only_profile(
+    config: Mapping[str, Any], runtime: Any, config_path: Path,
+    *, sampler: str, seed: int, samples: int, output_dir: str | Path,
+) -> Any:
+    """Bind a proposed LDO measurement plan without creating S0 constraints."""
+    from ActiveLearning.InitializeD0.evaluator.ldo_selection import compile_runtime_ldo_selection
+
+    if not isinstance(config, Mapping) or config.get("schema_version") != "ldo_measurement_only_profiling_v1":
+        raise ValueError("unsupported LDO measurement-only profiling config")
+    if config.get("status") != "SUPERVISED_LOCAL_ONLY":
+        raise ValueError("LDO profiling supervised-local status changed")
+    approved_config_path = (
+        _REPOSITORY_ROOT / "ActiveLearning/experiments/LDO/circuit_0512/l5b1_profiling_pilot.yaml"
+    )
+    local_config_path = (
+        _REPOSITORY_ROOT / "ActiveLearning/experiments/LDO/circuit_0512/l5b3_local_profiling.yaml"
+    )
+    is_local = config_path.resolve() == local_config_path.resolve()
+    if (runtime.circuit_id != "circuit_0512" or config_path.resolve() not in
+            {approved_config_path.resolve(), local_config_path.resolve()}):
+        raise ValueError("LDO supervised-local Profiling is limited to the reviewed circuit/configuration")
+    if is_local and hashlib.sha256(config_path.read_bytes()).hexdigest() != (
+        "98efd1fee8b75abc198664ae9f1d3101aaaa3923ba5cf5f2ada52bf7cb07a7b0"
+    ):
+        raise ValueError("L5-B3 local Profiling configuration differs from the reviewed version")
+    if any(key in config for key in ("performance_requirements", "target_specs", "s0_targets")):
+        raise ValueError("measurement-only LDO Profiling cannot contain S0 targets")
+    if config.get("circuit_info") != {
+        "circuit_type": "LDO", "circuit_id": runtime.circuit_id, "technology": "ideal",
+    }:
+        raise ValueError("LDO profiling circuit identity mismatch")
+    if config.get("profiling_measurements") != [
+        "output_voltage_error", "line_regulation_v_per_v",
+        "load_regulation_ohm", "iq_main_no_load_a",
+    ]:
+        raise ValueError("LDO pilot measurement selection changed")
+    identity = config.get("parameter_space_identity") or {}
+    provenance = runtime.param_template["provenance"]
+    if (
+        identity.get("approval_path") != "ActiveLearning/circuit_types/LDO/circuit_0512_stage_ab_approval.yaml"
+        or identity.get("proposal_path") != "dataset/circuit_0512/parameters/stage_ab_ideal_proposal.yaml"
+        or identity.get("approval_sha256") != "2f0d5571f509ee708bbc7487e7c2279b3f0b56afd36e92e89199ed34bcffc1b9"
+        or identity.get("proposal_sha256") != "b35ffc9cfaf43d1fcef28db265005dc8025eb2c53cef436ec19447d936ec3c9b"
+        or identity.get("approval_sha256") != provenance.get("stage_ab_approval_sha256")
+        or identity.get("proposal_sha256") != provenance.get("stage_ab_proposal_sha256")
+        or identity.get("candidate_expansion_schema") != provenance.get("candidate_expansion_schema")
+        or identity.get("independent_variable_count") != len(runtime.runtime_parameters)
+        or identity.get("physical_parameter_count") != len(runtime.param_template["stage_b_admissible_ranges"]) - 1
+    ):
+        raise ValueError("LDO profiling parameter-space identity mismatch")
+    sampling = config.get("sampling") or {}
+    expected_sampling = {"sampler": sampler, "seed": seed, "samples": samples}
+    if is_local:
+        from ActiveLearning.ldo_0512_l5b3_local import NOMINAL_SOURCE
+
+        expected_sampling.update({
+            "groups": {"feedback": 8, "mos": 8, "mixed": 8},
+            "nominal_reference_source": NOMINAL_SOURCE,
+            "mixed_rule": ("numpy.default_rng(42); independent U[-0.04,0.04] log factors for "
+                           "W_M2,K_W_M4_M5,W_M6,W_M0,L_M4,L_M5; R0/R1 log-common "
+                           "U[-0.02,0.02] plus/minus log-differential U[-0.005,0.005]"),
+        })
+    if sampling != expected_sampling or (is_local and (sampler, seed, samples) != ("ldo-local-v1", 42, 24)):
+        raise ValueError("LDO Profiling CLI sampling differs from proposed config")
+    results = config.get("results") or {}
+    expected_dir = _REPOSITORY_ROOT / str(results.get("output_dir", ""))
+    approved_output_root = _REPOSITORY_ROOT / "ActiveLearning/results/profiling/LDO/circuit_0512"
+    # Keep the reviewed experiment file unchanged while retaining its failed
+    # campaign and allowing one explicitly scoped post-fix destination.
+    repeatability_rerun_dir = approved_output_root / "l5b2f_supervised_rerun"
+    requested_dir = Path(output_dir).resolve()
+    if is_local and (results.get("output_dir") != (
+        "ActiveLearning/results/profiling/LDO/circuit_0512/l5b3_local_pilot"
+    ) or requested_dir != expected_dir.resolve() or requested_dir.exists()):
+        raise ValueError("L5-B3 requires its new, exclusive reviewed output directory")
+    if (
+        not str(results.get("output_dir", "")).startswith("ActiveLearning/results/profiling/LDO/circuit_0512/")
+        or not expected_dir.resolve().is_relative_to(approved_output_root.resolve())
+        or requested_dir not in ({expected_dir.resolve()} if is_local else
+                                 {expected_dir.resolve(), repeatability_rerun_dir.resolve()})
+        or results.get("record_partial_metrics") is not True
+        or results.get("preserve_failed_candidates") is not True
+    ):
+        raise ValueError("LDO profiling result destination or recording policy mismatch")
+    execution = config.get("execution") or {}
+    if execution != {
+        "hard_timeout_required": True,
+        "process_isolated_timeout_available": False,
+        "supervised_local_allowed": True,
+    }:
+        raise ValueError("LDO profiling execution-safety status changed")
+    measurement = config.get("measurement") or {}
+    if (
+        measurement.get("target_output_voltage_v") != 2.4
+        or measurement.get("nominal_vin_v") != 3.3
+        or measurement.get("nominal_load_a") != 1e-4
+        or measurement.get("line_vin_range_v") != [3.2, 3.4]
+        or measurement.get("load_range_a") != [8e-5, 1.2e-4]
+        or measurement.get("temperature_c") != 25.0
+        or measurement.get("max_op_analyses") != 6
+        or measurement.get("max_ac_analyses") != 1
+        or measurement.get("max_elapsed_seconds") != 180
+    ):
+        raise ValueError("LDO profiling measurement fixture differs from reviewed protocol")
+    runtime.testbench_config.update({
+        "profiling_measurements": list(config["profiling_measurements"]),
+        "measurement": dict(measurement),
+        "profiling_config_path": str(config_path.resolve()),
+        "profiling_config_sha256": hashlib.sha256(config_path.read_bytes()).hexdigest(),
+    })
+    if is_local:
+        runtime.testbench_config["profiling_sampling"] = dict(sampling)
+    selection = compile_runtime_ldo_selection(runtime)
+    if selection.target_specs:
+        raise ValueError("measurement-only LDO Profiling cannot have S0 constraints")
+    return selection
+
+
+def _verify_ldo_supervised_runtime() -> dict[str, str]:
+    """Match the genuine PySpice/ngspice binaries used by L4-B2 acceptance."""
+    import PySpice
+
+    package = _REPOSITORY_ROOT / "_codex_test_deps/PySpice/__init__.py"
+    library = _REPOSITORY_ROOT.parent / "Batch_simulation/vendor/Spice64_dll/dll-vs/ngspice.dll"
+    dependency = library.parent / "libomp140.x86_64.dll"
+    if (
+        Path(PySpice.__file__).resolve() != package.resolve()
+        or importlib.metadata.version("PySpice") != "1.5"
+    ):
+        raise RuntimeError("PySpice import differs from the real L4-B2 acceptance environment")
+    expected_hashes = {
+        library: "e5ef5b70cfd08a63cdfdb40fa2b610735921f624c53848363f33b20d05169576",
+        dependency: "644c49149f8a5d9275a83e9331a0adbd14620f930190e985d30b842107123597",
+    }
+    for path, expected in expected_hashes.items():
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise RuntimeError(f"L4-B2 accepted runtime binary differs: {path}")
+    override = os.environ.get("NGSPICE_LIBRARY_PATH")
+    if override and Path(override).resolve() != library.resolve():
+        raise RuntimeError("NGSPICE_LIBRARY_PATH differs from the accepted L4-B2 DLL")
+    return {
+        "pyspice_package": str(package.resolve()),
+        "pyspice_version": "1.5",
+        "ngspice_library": str(library.resolve()),
+        "ngspice_library_sha256": expected_hashes[library],
+    }
+
+
+def _reserve_ldo_local_output(runtime: Any, samples: Sequence[Mapping[str, Any]], output_dir: str | Path) -> None:
+    """Atomically claim only the reviewed local output and persist the candidate plan."""
+
+    root = Path(output_dir)
+    root.mkdir(parents=True, exist_ok=False)
+    plan = {
+        "schema_version": "ldo_l5b3_candidate_plan_v1",
+        "status": "planned_not_measured",
+        "config_sha256": runtime.testbench_config["profiling_config_sha256"],
+        "sampling": runtime.testbench_config["profiling_sampling"],
+        "nominal_reference_separate": True,
+        "expected_op_analyses": 150,
+        "expected_ac_analyses": 0,
+        "candidates": [
+            {key: sample[key] for key in (
+                "sample_id", "sampling_group", "perturbation_description",
+                "nominal_reference_source", "params", "physical_params", "normalized_params")}
+            for sample in samples
+        ],
+    }
+    with (root / "candidate_plan.json").open("x", encoding="utf-8") as stream:
+        json.dump(plan, stream, indent=2, ensure_ascii=False)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
@@ -1541,32 +2204,170 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     )
     parser.add_argument("--circuit-type", required=True)
     parser.add_argument("--circuit-id", required=True)
-    parser.add_argument("--samples", type=int, default=300)
-    parser.add_argument("--sampler", choices=("sobol", "random"), default="sobol")
+    parser.add_argument("--config", help="LDO selected-metric experiment configuration")
+    parser.add_argument("--samples", type=int)
+    parser.add_argument("--sampler", choices=("sobol", "random", "hybrid-log", "ldo-local-v1"), default="sobol")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--configuration-id")
+    parser.add_argument("--local-samples", type=int)
+    parser.add_argument("--global-samples", type=int)
+    parser.add_argument("--local-radius", type=float)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--run-id")
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--supervised-local", action="store_true",
+        help="explicit Windows-only manual supervision for the reviewed LDO pilot; no hard timeout",
+    )
     parser.add_argument("--functional-validator-note")
     parser.add_argument("--output-dir", default=str(_DEFAULT_OUTPUT_ROOT))
     args = parser.parse_args(argv)
+    if args.circuit_type == "SCAmplifier":
+        parser.error("SCAmplifier uses ActiveLearning.sc_amplifier_profiling_pilot")
+    if args.supervised_local and args.circuit_type != "LDO":
+        parser.error("--supervised-local is only supported for the reviewed LDO pilot")
+    if args.sampler == "ldo-local-v1" and args.circuit_type != "LDO":
+        parser.error("ldo-local-v1 is only supported for the reviewed LDO circuit")
 
+    if args.circuit_type == "VoltageReference":
+        if not args.configuration_id:
+            parser.error("VoltageReference profiling requires --configuration-id")
+        if args.sampler != "hybrid-log":
+            parser.error("VoltageReference profiling requires --sampler hybrid-log")
+        if (args.samples, args.local_samples, args.global_samples, args.local_radius) != (24, 12, 11, 0.05):
+            parser.error("Book625 M2A requires --samples 24 --local-samples 12 --global-samples 11 --local-radius 0.05")
+        from ActiveLearning.voltage_reference_profile import run_voltage_reference_profile
+
+        runtime = build_active_learning_circuit_config(
+            args.circuit_type, args.circuit_id,
+            repository_root=_REPOSITORY_ROOT,
+            configuration_id=args.configuration_id,
+        )
+        return run_voltage_reference_profile(
+            runtime, seed=args.seed, local_samples=args.local_samples,
+            global_samples=args.global_samples, local_radius=args.local_radius,
+            output_root=Path(args.output_dir), dry_run=args.dry_run,
+            run_id=args.run_id, resume=args.resume,
+        )
+    if (args.configuration_id is not None or args.sampler == "hybrid-log" or args.dry_run
+            or args.resume or args.local_samples is not None or args.global_samples is not None
+            or args.local_radius is not None or args.run_id is not None):
+        parser.error("configuration-aware hybrid profiling options are only supported for VoltageReference")
+    if args.circuit_type == "LDO":
+        if not args.config or args.samples is None or args.samples < 1:
+            parser.error("LDO profiling requires --config and positive --samples")
+    elif args.config is not None:
+        parser.error("--config is only supported for LDO profiling")
     runtime = build_active_learning_circuit_config(
         args.circuit_type,
         args.circuit_id,
         repository_root=_REPOSITORY_ROOT,
     )
-    samples = generate_parameter_samples(
-        runtime,
-        samples=args.samples,
-        sampler=args.sampler,
-        seed=args.seed,
-    )
-    report_every = max(1, args.samples // 10)
+    ldo_selection = None
+    if runtime.circuit_type == "LDO":
+        import yaml
+        from ActiveLearning.main import _configure_ldo_selection, _resolve_paths
+
+        config_path = Path(args.config)
+        with config_path.open(encoding="utf-8") as stream:
+            config = yaml.safe_load(stream)
+        paths = _resolve_paths(args.circuit_type, args.circuit_id, config_path)
+        if isinstance(config, Mapping) and config.get("schema_version") == "ldo_measurement_only_profiling_v1":
+            ldo_selection = _configure_ldo_measurement_only_profile(
+                config, runtime, config_path, sampler=args.sampler, seed=args.seed,
+                samples=args.samples, output_dir=args.output_dir,
+            )
+            if not args.supervised_local:
+                raise RuntimeError(
+                    "LDO measurement-only pilot requires process-isolated hard timeout "
+                    "unless --supervised-local is explicitly selected"
+                )
+            if platform.system() != "Windows":
+                raise RuntimeError("--supervised-local is limited to the reviewed local Windows pilot")
+            runtime_identity = _verify_ldo_supervised_runtime()
+            runtime.testbench_config["profiling_execution"] = {
+                "mode": "supervised_local",
+                "hard_timeout_enforced": False,
+                "cooperative_timeout_seconds": config["measurement"]["max_elapsed_seconds"],
+                "runtime_identity": runtime_identity,
+            }
+        else:
+            if args.supervised_local:
+                parser.error("--supervised-local requires the reviewed measurement-only LDO pilot")
+            ldo_selection = _configure_ldo_selection(config, paths, runtime, args.circuit_id)
+    sample_count = args.samples if args.samples is not None else (64 if runtime.circuit_type == "Filter" else 300)
+    if runtime.circuit_type == "Filter":
+        from ActiveLearning.filter_lpf_profile import (
+            analyze_filter_lpf_profile,
+            build_filter_lpf_samples,
+            evaluate_filter_lpf_samples,
+            save_filter_lpf_artifacts,
+        )
+
+        samples = build_filter_lpf_samples(runtime, sobol_samples=sample_count, seed=args.seed)
+        started = perf_counter()
+        records = evaluate_filter_lpf_samples(runtime, samples, progress=lambda n, total: (
+            print(f"profiling progress: {n}/{total}", flush=True)
+            if n == total or n % max(1, total // 10) == 0 else None
+        ))
+        wall_seconds = perf_counter() - started
+        analysis = analyze_filter_lpf_profile(runtime, records, sobol_samples=sample_count,
+                                              seed=args.seed, wall_seconds=wall_seconds)
+        output_dir = Path(args.output_dir)
+        if output_dir == _DEFAULT_OUTPUT_ROOT:
+            output_dir = output_dir / "Filter" / args.circuit_id
+        paths = save_filter_lpf_artifacts(runtime, records, analysis, output_dir=output_dir)
+        print(f"Filter LPF profiling: {len(records)} points, {wall_seconds:.3f} s")
+        print(f"simulation_valid: {analysis['simulation_valid_count']}/{len(records)}")
+        print(f"functional_valid: {analysis['functional_valid_count']}/{len(records)}")
+        for name, path in paths.items():
+            print(f"{name}: {path}")
+        return analysis
+    if runtime.circuit_type == "LDO" and args.sampler == "ldo-local-v1":
+        from ActiveLearning.ldo_0512_l5b3_local import generate_l5b3_local_samples
+
+        samples = generate_l5b3_local_samples(runtime, seed=args.seed)
+    else:
+        samples = generate_parameter_samples(
+            runtime,
+            samples=sample_count,
+            sampler=args.sampler,
+            seed=args.seed,
+        )
+    if runtime.circuit_type == "LDO":
+        samples = [
+            {**sample, "candidate_index": index, "sampling_seed": args.seed}
+            for index, sample in enumerate(samples)
+        ]
+        if args.sampler == "ldo-local-v1":
+            _reserve_ldo_local_output(runtime, samples, args.output_dir)
+    report_every = max(1, sample_count // 10)
 
     def progress(completed: int, total: int) -> None:
         if completed == total or completed % report_every == 0:
             print(f"profiling progress: {completed}/{total}", flush=True)
 
+    if args.supervised_local:
+        print(
+            f"SUPERVISED LOCAL PROFILING: PID={os.getpid()}, "
+            "no process-enforced hard timeout; keep this console under direct observation",
+            flush=True,
+        )
+    if runtime.circuit_type == "SCIntegrator":
+        native_run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        native_output = (
+            Path(args.output_dir)
+            / "SCIntegrator"
+            / args.circuit_id
+            / "native_runs"
+            / f"{native_run_id}_{os.getpid()}"
+        )
+        runtime.testbench_config["_sc_integrator_output_directory"] = str(native_output)
     profiling_started = perf_counter()
-    records, nominal = run_spice_profile(runtime, samples, progress=progress)
+    records, nominal = run_spice_profile(
+        runtime, samples, progress=progress,
+        target_specs=ldo_selection.target_specs if ldo_selection is not None else None,
+    )
     profiling_wall_time = perf_counter() - profiling_started
     analysis = analyze_profile(
         records,

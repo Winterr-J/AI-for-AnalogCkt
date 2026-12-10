@@ -1,0 +1,3 @@
+PA V1 GUIDANCE
+
+Predict only the runtime active metrics from measured historical cases and each candidate's parameter differences. Preserve V/V, W, and dimensionless ratio units. The input/output waveform and load mode, drive frequency, and power-source accounting boundary are fixed by the reviewed fixture. Do not add bias or RF-stimulus source power to dc_supply_power_w unless that source is explicitly classified dc_supply. THD is optional and should not be inferred when absent from the active metric definitions. Return the required structured numeric predictions; do not claim to have run SPICE.

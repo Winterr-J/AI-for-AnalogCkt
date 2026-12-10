@@ -1,0 +1,12 @@
+LDO/circuit_0512 is an Ideal low-dropout regulator. Use the fixed operating
+conditions and measurement protocol supplied in CIRCUIT INFORMATION.
+The approved optimization variables and their nominal values and bounds are
+listed in PARAMETER SPACE. Do not change fixed testbench conditions.
+
+Primary objective: minimize iq_main_no_load_a in amperes (main-supply no-load
+quiescent current; not loaded supply current).
+Hard constraints, inclusive:
+{hard_constraints}
+Success additionally requires {success_target} A, confirmed by
+valid real SPICE measurements. Above-threshold Iq does not erase constraint
+feasibility. Do not infer performance from unmeasured Profiling witnesses.

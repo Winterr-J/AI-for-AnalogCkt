@@ -80,7 +80,8 @@ def _record(iteration, *, simulation_valid=True, meets_spec=False):
 
 
 def _run_with_mocks(real_results, *, max_iterations, output_dir=None, run_id=None,
-                    data_expansion_config=None):
+                    data_expansion_config=None, initial_records=None,
+                    stop_on_meets_spec=True):
     events = []
     inverse_lengths = []
 
@@ -110,7 +111,7 @@ def _run_with_mocks(real_results, *, max_iterations, output_dir=None, run_id=Non
         events.append("evaluation")
         return real_results.pop(0)
 
-    records = [{"sample_id": "d0_000"}]
+    records = initial_records if initial_records is not None else [{"sample_id": "d0_000"}]
     with (
         patch.object(active_learning, "propose_inverse_design_seed", side_effect=inverse) as inverse_mock,
         patch.object(active_learning, "expand_candidates", side_effect=expansion) as expansion_mock,
@@ -126,6 +127,7 @@ def _run_with_mocks(real_results, *, max_iterations, output_dir=None, run_id=Non
             _TARGETS,
             adapter="adapter",
             max_iterations=max_iterations,
+            stop_on_meets_spec=stop_on_meets_spec,
             beta=0.6,
             context_k=4,
             retrieval_k=2,
@@ -146,6 +148,42 @@ def _run_with_mocks(real_results, *, max_iterations, output_dir=None, run_id=Non
 
 
 class ActiveLearningTests(unittest.TestCase):
+    def test_fixed_budget_keeps_feasible_d0_and_runs_all_five_iterations(self):
+        feasible_d0 = _record(0, meets_spec=True)
+        al_records = [_record(index, meets_spec=(index == 1))
+                      for index in range(1, 6)]
+        al_records[0]["metrics"]["metric"] = 0.7
+        result, records, events, history_lengths, mocks = _run_with_mocks(
+            al_records, max_iterations=5, initial_records=[feasible_d0],
+            stop_on_meets_spec=False,
+        )
+        self.assertEqual(result["stop_reason"], "max_iterations")
+        self.assertEqual(result["iterations_completed"], 5)
+        self.assertIs(records[0], feasible_d0)
+        self.assertTrue(feasible_d0["status"]["meets_spec"])
+        self.assertEqual(history_lengths, [1, 2, 3, 4, 5])
+        self.assertEqual(events.count("evaluation"), 5)
+        self.assertEqual(mocks[-1].call_count, 5)
+        self.assertEqual(result["d0_meets_spec_count"], 1)
+        self.assertEqual(result["al_meets_spec_count"], 1)
+        self.assertEqual(result["d0_best_metrics"], {"metric": 0.8})
+        self.assertEqual(result["al_best_metrics"], {"metric": 0.7})
+        self.assertEqual(result["al_improved_over_d0"], {"metric": True})
+        self.assertTrue(all(
+            entry["stop_on_meets_spec"] is False for entry in result["iteration_log"]
+        ))
+
+    def test_fixed_budget_continues_after_new_feasible_candidate(self):
+        result, records, _, _, mocks = _run_with_mocks(
+            [_record(index, meets_spec=(index == 1)) for index in range(1, 4)],
+            max_iterations=3, stop_on_meets_spec=False,
+        )
+        self.assertEqual(result["stop_reason"], "max_iterations")
+        self.assertEqual(result["iterations_completed"], 3)
+        self.assertEqual(result["al_meets_spec_count"], 1)
+        self.assertEqual(len(records), 4)
+        self.assertEqual(mocks[-1].call_count, 3)
+
     def test_v2_mode_and_candidate_geometry_metadata_reach_iteration_log(self):
         candidate = {
             **_candidate(),
@@ -198,6 +236,9 @@ class ActiveLearningTests(unittest.TestCase):
         self.assertEqual(len(records), 2)
         self.assertEqual(result["iterations_completed"], 0)
         self.assertEqual(result["stop_reason"], "initial_d0_meets_spec")
+        self.assertIs(result["stop_on_meets_spec"], True)
+        self.assertEqual(result["d0_meets_spec_count"], 1)
+        self.assertEqual(result["al_meets_spec_count"], 0)
         self.assertIs(result["best_or_final_record"], feasible)
         self.assertEqual(result["iteration_log"], [])
         self.assertEqual(result["llm_calls"], 0)
@@ -419,6 +460,57 @@ class ActiveLearningTests(unittest.TestCase):
 
         self.assertIsNone(invalid["status"]["meets_spec"])
         self.assertEqual(result["stop_reason"], "max_iterations")
+
+    def test_initial_d0_success_respects_explicit_validity_gates(self):
+        cases = (
+            ({"functional_valid": True, "measurement_valid": True}, True),
+            ({"functional_valid": False, "measurement_valid": True}, False),
+            ({"functional_valid": None, "measurement_valid": True}, False),
+            ({"functional_valid": True, "measurement_valid": False}, False),
+            ({"parameter_valid": False, "functional_valid": True}, False),
+            ({"simulation_valid": False, "functional_valid": True}, False),
+            ({"functional_valid": "True"}, False),
+        )
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides):
+                record = _record(0, meets_spec=True)
+                record["status"].update(overrides)
+                result = run_active_learning(
+                    [record], _CIRCUIT_INFO, _PARAMETER_TEMPLATE,
+                    _PERFORMANCE_TEMPLATE, _TARGETS, adapter="adapter",
+                    max_iterations=0, llm_client=_CLIENT,
+                )
+                self.assertEqual(
+                    result["stop_reason"] == "initial_d0_meets_spec", expected
+                )
+
+        missing_functional = _record(0, meets_spec=True)
+        del missing_functional["status"]["functional_feasible"]
+        self.assertIsNone(
+            active_learning._recompute_initial_meets_spec([missing_functional], _TARGETS)
+        )
+        missing_vref_measurement = _record(0, meets_spec=True)
+        missing_vref_measurement["status"]["functional_valid"] = True
+        self.assertIsNone(
+            active_learning._recompute_initial_meets_spec(
+                [missing_vref_measurement], _TARGETS, "VoltageReference"
+            )
+        )
+        noncompliant = _record(0, meets_spec=True)
+        noncompliant["status"].update(functional_valid=True, measurement_valid=True)
+        noncompliant["metrics"]["metric"] = 1.2
+        self.assertIsNone(
+            active_learning._recompute_initial_meets_spec([noncompliant], _TARGETS)
+        )
+
+    def test_new_result_cannot_stop_with_explicit_invalid_functional_gate(self):
+        invalid = _record(1, meets_spec=True)
+        invalid["status"]["functional_valid"] = False
+        result, _records, _events, _lengths, _mocks = _run_with_mocks(
+            [invalid], max_iterations=1
+        )
+        self.assertEqual(result["stop_reason"], "max_iterations")
+        self.assertEqual(result["al_meets_spec_count"], 0)
 
     def test_three_iterations_follow_order_update_dt_and_log(self):
         result, records, events, lengths, mocks = _run_with_mocks(

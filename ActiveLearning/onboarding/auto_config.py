@@ -34,7 +34,9 @@ from .errors import AutoConfigError, BindingValidationError, SemanticMappingErro
 from .generic_adapter import GenericPySpiceAdapter, GenericPySpiceBuilder
 from .models import (
     ActiveLearningCircuitConfig,
+    ComparatorSemanticMapping,
     CurrentMirrorSemanticMapping,
+    FilterLPFSemanticMapping,
     RuntimeBinding,
     RuntimeParameter,
     SemanticCurrentMeasurement,
@@ -1698,13 +1700,467 @@ def _build_opamp_circuit_config(
     )
 
 
+def _build_comparator_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    """Build Comparator V1 from Stage A/B and explicit measurement roles."""
+
+    root = Path(repository_root).resolve() if repository_root else _REPOSITORY_ROOT
+    circuit_root = root / "dataset" / circuit_id
+    topology_path = circuit_root / "topology" / f"{circuit_id}.py"
+    ideal_path = circuit_root / "simulation" / "parameter" / "ideal_param.yaml"
+    config_path = (
+        Path(__file__).resolve().parents[1]
+        / "circuit_types" / "Comparator" / "static_v1_circuits.yaml"
+    )
+    config = (_load_yaml(config_path).get("circuits") or {}).get(circuit_id)
+    if not isinstance(config, Mapping):
+        raise AutoConfigError(f"No reviewed Comparator Static V1 mapping for {circuit_id}")
+    if not topology_path.is_file() or not ideal_path.is_file():
+        raise AutoConfigError(f"Comparator topology or Ideal parameters missing: {circuit_root}")
+    ideal = _load_yaml(ideal_path)
+    operating = _operating_conditions(ideal)
+    factory = _load_topology_factory(topology_path, circuit_id)
+    circuit_ir = resolve_bindings(
+        parse_pyspice_file(topology_path, circuit_id=circuit_id, circuit_type=circuit_type)
+    )
+    stage_a_rows = build_stage_a_output_rows(
+        circuit_ir, validity=validate_candidates(circuit_ir)
+    )
+    nominal_map = resolve_nominal_values(
+        stage_a_rows, ideal_path, circuit_id=circuit_id,
+        circuit_type=circuit_type, circuit_ir=circuit_ir, topology_factory=factory,
+    )
+    search_space = construct_admissible_search_space(
+        stage_a_rows,
+        circuit_ir=circuit_ir,
+        circuit_context=CircuitContext(circuit_id, circuit_type, nominal_values=nominal_map),
+        operating_context=OperatingContext(
+            vdd=operating.get("VDD"), vss=operating.get("VSS"),
+            temperature=25.0, values=operating,
+        ),
+        technology_context=TechnologyContext("ideal"),
+        range_provider=IdealRangeProvider(),
+    )
+    deferred_static = set(config.get("deferred_static_variables", ()))
+    available_variables = {variable.variable_id for variable in search_space.variables}
+    if not deferred_static <= available_variables:
+        raise AutoConfigError(
+            f"{circuit_id}: deferred static variables not in Stage B: "
+            f"{sorted(deferred_static - available_variables)}"
+        )
+    fixed_roles = set(config["fixed_conditions"]) | deferred_static | {
+        str(config["input_argument"]), str(config["reference_argument"])
+    }
+    search_space = replace(
+        search_space,
+        variables=tuple(
+            variable for variable in search_space.variables
+            if variable.variable_id not in fixed_roles
+        ),
+    )
+    selected = {variable.variable_id: variable for variable in search_space.variables}
+    for name in config["bias_current_arguments"]:
+        variable = selected.get(name)
+        if variable is None or variable.range.upper is None or variable.range.upper >= 0:
+            raise AutoConfigError(
+                f"{circuit_id}: {name} must remain an optimizable negative-source "
+                "bias current; reverse-current candidates are unsupported"
+            )
+    for name in config.get("deferred_parameters", ()):
+        row = next((item for item in stage_a_rows if item.parameter_id == name), None)
+        if row is None or row.optimization_eligible or row.review_status != "NEEDS_REVIEW":
+            raise AutoConfigError(f"{circuit_id}: deferred parameter {name} changed status")
+
+    models = _model_definitions(ideal)
+    topology_nominals = {**nominal_map, **operating}
+    arguments, fixed_arguments = _topology_arguments(
+        factory,
+        optimization_nominals={name: item.nominal_value for name, item in selected.items()},
+        all_nominals=topology_nominals,
+        output_parameter=None, vout_nominal=None, model_definitions=models,
+    )
+    nominal_circuit = factory(**arguments)
+    source_elements = {
+        source.physical_target: _resolve_element_name(
+            nominal_circuit, _source_candidates(source),
+            f"Stage A source {source.physical_target}",
+        )
+        for source in circuit_ir.sources
+    }
+    input_name = str(config["input_argument"])
+    reference_name = str(config["reference_argument"])
+    supply_name = str(config["supply_argument"])
+    output_name = str(config["output_node"])
+    for name in (input_name, reference_name, supply_name):
+        if name not in source_elements:
+            raise SemanticMappingError(f"{circuit_id}: source role {name} is unavailable")
+    ir_sources = {source.physical_target: source for source in circuit_ir.sources}
+    if str(config["polarity"]) not in {"positive", "negative"}:
+        raise SemanticMappingError(f"{circuit_id}: unsupported comparator output polarity")
+    for name in (input_name, reference_name, supply_name):
+        element = nominal_circuit[source_elements[name]]
+        terminals = tuple(str(node).casefold() for node in element.node_names)
+        if ir_sources[name].source_type != "voltage_source" or terminals != (
+            name.casefold(), "0"
+        ):
+            raise SemanticMappingError(
+                f"{circuit_id}: unreviewed voltage-source role {name}: {terminals}"
+            )
+    if output_name.casefold() not in {str(node).casefold() for node in nominal_circuit.node_names}:
+        raise SemanticMappingError(f"{circuit_id}: output node {output_name} is unavailable")
+    current_sources = []
+    for name in config["bias_current_arguments"]:
+        if ir_sources[name].source_type != "current_source":
+            raise SemanticMappingError(f"{circuit_id}: {name} is not a current source")
+        element_name = source_elements[name]
+        source = nominal_circuit[element_name]
+        terminals = tuple(str(node).casefold() for node in source.node_names)
+        if terminals != ("0", name.casefold()) or float(arguments[name]) >= 0:
+            raise SemanticMappingError(
+                f"{circuit_id}: unreviewed source orientation for {name}: {terminals}"
+            )
+        current_sources.append((str(name), element_name))
+    runtime_parameters = _runtime_parameters(search_space, circuit_ir, source_elements)
+    template = _build_opamp_param_template(
+        circuit_id=circuit_id, circuit_type=circuit_type,
+        ideal_payload=ideal, runtime_parameters=runtime_parameters,
+        fixed_arguments=fixed_arguments,
+        rows_by_id={row.parameter_id: row for row in stage_a_rows},
+        source_elements=source_elements, model_definitions=models,
+    )
+    template["provenance"]["measurement_roles"] = str(config_path)
+    template["provenance"]["fixed_v1_roles"] = sorted(fixed_roles)
+    candidate_builder = GenericPySpiceBuilder(
+        name=circuit_id, topology_factory=factory, parameter_template=template,
+        runtime_parameters=runtime_parameters, fixed_arguments=fixed_arguments,
+        model_definitions=models,
+        normalize_ground_current_sources=[element for _, element in current_sources],
+        raw_spice_options=".options noacct",
+    )
+    candidate_builder.validate_nominal_bindings()
+    endpoints = tuple(float(value) for value in config["provisional_input_range_v"])
+    reference_v = float(operating[reference_name])
+    vdd_v = float(operating[supply_name])
+    vss_v = float(operating.get("VSS", 0.0))
+    if not (len(endpoints) == 2 and vss_v <= endpoints[0] < reference_v < endpoints[1] <= vdd_v):
+        raise SemanticMappingError(f"{circuit_id}: invalid provisional comparison range")
+    semantic = ComparatorSemanticMapping(
+        input_argument=input_name, input_source=source_elements[input_name],
+        reference_argument=reference_name, reference_v=reference_v,
+        output_node=output_name, supply_argument=supply_name,
+        supply_source=source_elements[supply_name], vdd_v=vdd_v, vss_v=vss_v,
+        bias_current_sources=tuple(current_sources),
+        polarity=str(config["polarity"]),
+        provisional_input_range_v=endpoints,
+    )
+    template_path = runtime_provider.performance_template_path(
+        Path(__file__).resolve().parents[1]
+    )
+    if not template_path.is_file():
+        raise AutoConfigError(f"Performance template not found: {template_path}")
+    testbench = deepcopy(dict(runtime_provider.testbench_defaults))
+    testbench["input_range_source"] = "provisional_preflight"
+    testbench["deferred_parameters"] = list(config.get("deferred_parameters", ()))
+    testbench["deferred_static_variables"] = sorted(deferred_static)
+    testbench["topology_note"] = str(config.get("notes", ""))
+    testbench["transient"]["start_high"] = bool(config.get("transient_start_high", False))
+    if "transient_stabilization_time_s" in config:
+        testbench["transient"]["stabilization_time_s"] = float(
+            config["transient_stabilization_time_s"]
+        )
+    return ActiveLearningCircuitConfig(
+        circuit_id=circuit_id, circuit_type=circuit_type,
+        topology_path=topology_path, ideal_parameter_path=ideal_path,
+        stage_a_rows=tuple(stage_a_rows), stage_b_search_space=search_space,
+        runtime_parameters=runtime_parameters, param_template=template,
+        semantic_mapping=semantic, adapter=None,
+        candidate_builder=candidate_builder, runtime_provider=runtime_provider,
+        operating_conditions=operating, testbench_config=testbench,
+        performance_template_path=template_path,
+        auto_bound=len(runtime_parameters), unresolved=(),
+    )
+
+
+def _build_filter_lpf_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    """Build a reviewed LPF port mapping over generic Stage A/B bindings."""
+
+    root = Path(repository_root).resolve() if repository_root else _REPOSITORY_ROOT
+    circuit_root = root / "dataset" / circuit_id
+    topology_path = circuit_root / "topology" / f"{circuit_id}.py"
+    ideal_path = circuit_root / "simulation" / "parameter" / "ideal_param.yaml"
+    role_path = Path(__file__).resolve().parents[1] / "circuit_types" / "Filter" / "lpf_v1_circuits.yaml"
+    roles = (_load_yaml(role_path).get("circuits") or {}).get(circuit_id)
+    if not isinstance(roles, Mapping):
+        raise AutoConfigError(f"No reviewed Filter LPF V1 mapping for {circuit_id}")
+    if not topology_path.is_file() or not ideal_path.is_file():
+        raise AutoConfigError(f"Filter topology or Ideal parameters missing: {circuit_root}")
+    ideal = _load_yaml(ideal_path)
+    operating = _operating_conditions(ideal)
+    factory = _load_topology_factory(topology_path, circuit_id)
+    circuit_ir = resolve_bindings(
+        parse_pyspice_file(topology_path, circuit_id=circuit_id, circuit_type=circuit_type)
+    )
+    rows = build_stage_a_output_rows(circuit_ir, validity=validate_candidates(circuit_ir))
+    reviewed = set(roles["reviewed_optimization_parameters"])
+    available = {row.parameter_id for row in rows}
+    if not reviewed or not reviewed <= available:
+        raise AutoConfigError(f"{circuit_id}: invalid reviewed LPF parameter set {sorted(reviewed - available)}")
+    for row in rows:
+        if row.parameter_id in reviewed and (row.binding_status != "BOUND" or row.review_status != "NEEDS_REVIEW"):
+            raise AutoConfigError(f"{circuit_id}: reviewed binding status changed for {row.parameter_id}")
+    stage_a_rows = tuple(
+        replace(row, optimization_eligible=row.parameter_id in reviewed)
+        for row in rows
+    )
+    nominal_map = resolve_nominal_values(
+        stage_a_rows, ideal_path, circuit_id=circuit_id,
+        circuit_type=circuit_type, circuit_ir=circuit_ir, topology_factory=factory,
+    )
+    search_space = construct_admissible_search_space(
+        stage_a_rows,
+        circuit_ir=circuit_ir,
+        circuit_context=CircuitContext(circuit_id, circuit_type, nominal_values=nominal_map),
+        operating_context=OperatingContext(
+            vdd=operating.get("VDD"), vss=operating.get("VSS"),
+            temperature=25.0, values=operating,
+        ),
+        technology_context=TechnologyContext("ideal"),
+        range_provider=IdealRangeProvider(),
+    )
+    selected = {variable.variable_id: variable for variable in search_space.variables}
+    models = _model_definitions(ideal)
+    arguments, fixed_arguments = _topology_arguments(
+        factory,
+        optimization_nominals={name: item.nominal_value for name, item in selected.items()},
+        all_nominals={**nominal_map, **operating},
+        output_parameter=None, vout_nominal=None, model_definitions=models,
+    )
+    nominal_circuit = factory(**arguments)
+    source_elements = {
+        source.physical_target: _resolve_element_name(
+            nominal_circuit, _source_candidates(source),
+            f"Stage A source {source.physical_target}",
+        )
+        for source in circuit_ir.sources
+    }
+    input_argument = str(roles["input_argument"])
+    input_node = str(roles["input_positive_node"])
+    output_node = str(roles["output_positive_node"])
+    if input_argument not in source_elements:
+        raise SemanticMappingError(f"{circuit_id}: LPF input source is unavailable")
+    nodes = {str(node).casefold() for node in nominal_circuit.node_names}
+    if input_node.casefold() not in nodes or output_node.casefold() not in nodes:
+        raise SemanticMappingError(f"{circuit_id}: LPF input/output node is unavailable")
+    runtime_parameters = _runtime_parameters(search_space, circuit_ir, source_elements)
+    reviewed_names = {row.parameter_name for row in stage_a_rows if row.parameter_id in reviewed}
+    if {item.name for item in runtime_parameters} != reviewed_names:
+        raise AutoConfigError(f"{circuit_id}: reviewed LPF parameter bindings did not resolve as expected")
+    template = _build_opamp_param_template(
+        circuit_id=circuit_id, circuit_type=circuit_type,
+        ideal_payload=ideal, runtime_parameters=runtime_parameters,
+        fixed_arguments=fixed_arguments,
+        rows_by_id={row.parameter_id: row for row in stage_a_rows},
+        source_elements=source_elements, model_definitions=models,
+    )
+    template["provenance"]["measurement_roles"] = str(role_path)
+    candidate_builder = GenericPySpiceBuilder(
+        name=circuit_id, topology_factory=factory, parameter_template=template,
+        runtime_parameters=runtime_parameters, fixed_arguments=fixed_arguments,
+        model_definitions=models,
+    )
+    candidate_builder.validate_nominal_bindings()
+    template_path = runtime_provider.performance_template_path(Path(__file__).resolve().parents[1])
+    if not template_path.is_file():
+        raise AutoConfigError(f"Performance template not found: {template_path}")
+    semantic = FilterLPFSemanticMapping(
+        input_source=source_elements[input_argument],
+        input_positive_node=input_node, output_positive_node=output_node,
+    )
+    testbench = _deep_merge_filter_config(runtime_provider.testbench_defaults, roles)
+    return ActiveLearningCircuitConfig(
+        circuit_id=circuit_id, circuit_type=circuit_type,
+        topology_path=topology_path, ideal_parameter_path=ideal_path,
+        stage_a_rows=stage_a_rows, stage_b_search_space=search_space,
+        runtime_parameters=runtime_parameters, param_template=template,
+        semantic_mapping=semantic, adapter=None,
+        candidate_builder=candidate_builder, runtime_provider=runtime_provider,
+        operating_conditions=operating, testbench_config=testbench,
+        performance_template_path=template_path,
+        auto_bound=len(runtime_parameters), unresolved=(),
+    )
+
+
+def _deep_merge_filter_config(defaults: Mapping[str, Any], roles: Mapping[str, Any]) -> dict[str, Any]:
+    result = deepcopy(dict(defaults))
+    for section in ("ac", "performance", "measurement"):
+        result[section].update(dict(roles.get(section) or {}))
+    return result
+
+
+def _build_ldo_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    """Use the reviewed LDO proposal only after separate numerical approval."""
+    from .ldo_stage_ab_proposal import build_approved_ldo_circuit_config
+
+    return build_approved_ldo_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
+def _build_sample_hold_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    from .sample_hold import build_sample_hold_circuit_config
+
+    return build_sample_hold_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
+def _build_sc_integrator_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    from .sc_integrator import build_sc_integrator_circuit_config
+
+    return build_sc_integrator_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
+def _build_sc_amplifier_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    from .sc_amplifier import build_sc_amplifier_circuit_config
+
+    return build_sc_amplifier_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
+def _build_sc_filter_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    from .sc_filter import build_sc_filter_circuit_config
+
+    return build_sc_filter_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
+def _build_oscillator_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    from .oscillator import build_oscillator_circuit_config
+
+    return build_oscillator_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
 def build_active_learning_circuit_config(
     circuit_type: str,
     circuit_id: str,
     *,
     repository_root: str | Path | None = None,
+    configuration_id: str | None = None,
 ) -> ActiveLearningCircuitConfig:
     """Resolve a registered circuit type and build its Stage A/B runtime."""
 
+    if configuration_id is not None:
+        from .book625 import CONFIGURATION_ID, build_book625_config
+
+        if (circuit_type, circuit_id, configuration_id) != (
+            "VoltageReference", "circuit_0489", CONFIGURATION_ID
+        ):
+            raise AutoConfigError("Unsupported explicit circuit configuration")
+        return build_book625_config(repository_root=repository_root)
     provider = resolve_runtime_provider(circuit_type)
     return provider.build_config(circuit_id, repository_root=repository_root)
+
+
+def _build_pa_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    """Bind only physically reviewed PA fixtures to the shared D0 schema."""
+    from .pa_runtime import build_pa_circuit_config
+
+    return build_pa_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
+def _build_lna_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    from .lna_runtime import build_lna_circuit_config
+
+    return build_lna_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )
+
+
+def _build_mixer_circuit_config(
+    circuit_type: str,
+    circuit_id: str,
+    *,
+    repository_root: str | Path | None = None,
+    runtime_provider: Any,
+) -> ActiveLearningCircuitConfig:
+    from .mixer import build_mixer_circuit_config
+
+    return build_mixer_circuit_config(
+        circuit_type, circuit_id, repository_root=repository_root,
+        runtime_provider=runtime_provider,
+    )

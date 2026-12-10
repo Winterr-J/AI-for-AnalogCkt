@@ -56,6 +56,13 @@ def _usable_metric_values(
         return None
     if status.get("simulation_valid") is not True:
         return None
+    diagnostics = record.get("diagnostics")
+    if (isinstance(diagnostics, Mapping)
+            and diagnostics.get("target_schema_version") == "scfilter_two_point_v2"
+            and status.get("functional_valid") is not True):
+        return None
+    if ("measurement_valid" in status and status["measurement_valid"] is not True):
+        return None
 
     values = {}
     for metric_name, _, _ in targets:

@@ -1,0 +1,43 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: comparator
+  template_version: static_v1
+  active_metrics:
+    - switching_threshold_error
+    - power_consumption
+    - output_swing
+  metrics:
+    switching_threshold_error:
+      name: switching_threshold_error
+      enabled_in_v1: true
+      unit: V
+      direction: minimize
+      required_analysis: [DC]
+      calculation:
+        type: derived
+        expression: "abs(V_switch - V_reference)"
+      validity_requirements:
+        - unique correctly directed output crossing
+        - forward/reverse thresholds agree within configured resolution
+    power_consumption:
+      name: power_consumption
+      enabled_in_v1: true
+      unit: W
+      direction: minimize
+      required_analysis: [OP]
+      calculation:
+        type: derived
+        expression: "mean(total delivered VDD and design-bias power in stable LOW/HIGH states)"
+      validity_requirements:
+        - both states have finite source currents and voltages
+    output_swing:
+      name: output_swing
+      enabled_in_v1: true
+      unit: V
+      direction: maximize
+      required_analysis: [OP]
+      calculation:
+        type: derived
+        expression: "stable_V_OH - stable_V_OL"
+      validity_requirements:
+        - both stable output levels are finite

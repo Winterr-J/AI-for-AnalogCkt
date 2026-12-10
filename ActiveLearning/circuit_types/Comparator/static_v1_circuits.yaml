@@ -1,0 +1,38 @@
+schema_version: comparator_static_v1
+circuits:
+  circuit_0494:
+    input_argument: VIN1
+    reference_argument: VB1
+    output_node: VOUT1
+    supply_argument: VDD
+    bias_current_arguments: [IB1]
+    polarity: positive
+    provisional_input_range_v: [1.2, 2.1]
+    fixed_conditions: [VDD, VB1]
+    deferred_parameters: []
+    notes: "MOS bulk net22 is floating in the source topology; do not alter it."
+  circuit_0593:
+    input_argument: VIN1
+    reference_argument: VIN2
+    output_node: VOUT1
+    supply_argument: VDD
+    bias_current_arguments: [IB1]
+    polarity: positive
+    provisional_input_range_v: [0.8, 1.6]
+    fixed_conditions: [VDD, VIN2, VCONT1]
+    deferred_parameters: [R0.resistance]
+    deferred_static_variables: [C0]
+    transient_stabilization_time_s: 8.0e-8
+    notes: "VCONT1 is fixed; R0 needs Stage A review; C0 affects transient but not Static V1 OP/DC metrics."
+  circuit_0882:
+    input_argument: VIN1
+    reference_argument: VIN2
+    output_node: VOUT1
+    supply_argument: VDD
+    bias_current_arguments: [IB1]
+    polarity: positive
+    provisional_input_range_v: [1.0, 1.4]
+    fixed_conditions: [VDD, VIN2]
+    deferred_parameters: []
+    transient_start_high: true
+    notes: "No verified hysteresis; bounded DC continuation is permitted for failed OP."

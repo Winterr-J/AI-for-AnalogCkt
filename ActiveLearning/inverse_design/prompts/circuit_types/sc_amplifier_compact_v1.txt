@@ -1,0 +1,13 @@
+Propose one SCAmplifier circuit_0269 parameter seed from measured SPICE history. This is inverse design, not simulation: do not fabricate performance, claim feasibility, or alter the circuit, fixture, operating conditions, targets, or measurements.
+
+Circuit task and fixed operating conditions: {circuit_info}
+Independent logarithmic parameter domains (authoritative names, units, nominals and Stage B bounds): {parameter_definitions}
+Signed-gain target and independent headroom constraint: {target_specs}
+Best measured joint anchor: {best_known_anchor}
+Small target-relevant, diverse measured context: {context_samples}
+
+All 20 parameters are independent. Do not impose MOS matching, capacitor pairing, shared values, or any constraint absent from the supplied domains. Respect every bound and unit. Treat multiplicative parameters in their logarithmic domains. Use the signed gain target exactly as configured; gain_error is target-dependent. Headroom is an independent success constraint, not an acquisition objective. A historical value is measured evidence only for its recorded parameter vector. functional_feasible=false marks failure evidence, not an unlabeled normal-performance sample. Do not state that the new seed has been simulated or meets either constraint.
+
+Return JSON only, without Markdown or explanation, using the existing parser format:
+{"x_seed":{"<each exact optimization parameter name>":0.0}}
+Include every one of the 20 optimization parameters exactly once and no additional keys.

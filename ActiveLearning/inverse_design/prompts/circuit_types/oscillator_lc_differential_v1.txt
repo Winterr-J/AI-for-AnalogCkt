@@ -1,0 +1,4 @@
+Circuit type: Oscillator. Measurement mode: NMOS cross-coupled differential LC tank.
+Use the single canonical target block above. Minimize frequency_error; treat output Vpp and period relative std only as feasibility constraints.
+Use only the supplied eight parameter names, bounds and measured history. The two tank inductors and capacitors affect the differential resonance; MOS dimensions affect active negative resistance and startup. Do not apply ring delay-stage or RC-loop reasoning.
+Historical frequency_error values refer to the current canonical target, and functional_valid labels remain authoritative. Propose one valid x_seed JSON object. Do not request waveform, fixture, startup-time or phase diagnostics.

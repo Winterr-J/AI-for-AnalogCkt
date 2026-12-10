@@ -1,0 +1,20 @@
+{
+  "schema": "oscillator_native_candidate_v1",
+  "selection_rule": "0970 source-bound independent ideal passive values only; model, geometry, multiplicity and supply are frozen. This is runtime binding, not an approved D0 range or AL target.",
+  "circuits": {
+    "circuit_0970": {
+      "ordered_variables": ["R0_R_ohm", "R1_R_ohm", "R2_R_ohm", "R3_R_ohm", "R4_R_ohm", "L0_L_h", "L1_L_h", "C0_C_f", "C1_C_f", "C2_C_f", "C3_C_f"],
+      "metadata_sha256": {
+        "ideal_design_space": "a6f30d604cee19623f609abb8eac7f95746b502e3dc48907b55b825f05db30a8",
+        "tunable_parameters": "f74ed3d2417c21ea8fa1492eb4fa9c9e5d24a7d3b45f36a02539b8b4e18700d0",
+        "operating_space": "e2c049ed56aa24171f62740e62ae4121b90e6cfd651014e7c88f599fdaee0682"
+      },
+      "excluded_optimizable": {
+        "device_model": ["R0_model", "R1_model", "R2_model", "R3_model", "R4_model", "L0_model", "L1_model", "C0_model", "C1_model", "C2_model", "C3_model", "Q0_model", "Q1_model"],
+        "multiplicity": ["R0_m", "R1_m", "R2_m", "R3_m", "R4_m", "L0_m", "L1_m", "C0_m", "C1_m", "C2_m", "C3_m", "Q0_m", "Q1_m"],
+        "passive_geometry": ["R0_W", "R0_L", "R1_W", "R1_L", "R2_W", "R2_L", "R3_W", "R3_L", "R4_W", "R4_L", "C0_W", "C0_L", "C1_W", "C1_L", "C2_W", "C2_L", "C3_W", "C3_L"],
+        "operating_fixture": ["VDD"]
+      }
+    }
+  }
+}

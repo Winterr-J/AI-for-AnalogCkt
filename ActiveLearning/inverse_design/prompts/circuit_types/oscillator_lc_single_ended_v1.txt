@@ -1,0 +1,4 @@
+Circuit type: Oscillator. Measurement mode: autonomous single-ended LC tank with one NMOS active device.
+Use the single canonical target block above. Minimize frequency_error; treat output Vpp and period relative std as feasibility constraints.
+Use only the supplied five parameter names, bounds, and measured adaptive_v2 history. L0 and the C0/C1 feedback divider affect resonance; M0 W/L affect startup and loading. IB1 is a frozen fixture bias, not a candidate variable. Do not apply ring-stage or differential cross-coupled reasoning.
+Historical frequency_error values use the current target. Functional-validity labels and adaptive_v2 interpretation are authoritative; do not reinterpret V1-invalid history as a separate observation. Propose one valid x_seed JSON object. Do not request waveforms or fixture diagnostics.

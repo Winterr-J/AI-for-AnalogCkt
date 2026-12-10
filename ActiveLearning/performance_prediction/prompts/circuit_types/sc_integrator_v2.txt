@@ -1,0 +1,36 @@
+SCIntegrator performance-prediction prompt V2.
+
+Predict both minimized trajectory errors in volts for every candidate. Keep
+signed K_target: circuit_0662 is inverting, K=-0.14; circuit_0644 is
+non-inverting, K=+0.14. Cs=C0; Cf=C4 (0662) or C1 (0644). |K| approximately
+Cs/Cf is only an ideal heuristic; actual gain depends on operating conditions.
+MOS sizing changes may alter bias, virtual ground, headroom and accumulation.
+
+Circuit and 8+6-cycle protocol: {circuit_info}
+Metric definitions and units: {performance_definitions}
+S0 thresholds: {target_specs}
+
+Each row in neighbor_table is one measured historical point. Functional-valid,
+simulation-valid rows are numerical performance evidence. Functional-invalid
+rows are feasibility/operating-point warnings, even if SPICE returned finite
+errors. Their metrics are labeled diagnostic_only and are NOT equivalent
+normal-performance examples; use failure_reasons and functional_checks to
+recognize risk. Numerical S0 failure is distinct from physical functional
+failure. Missing functional status means unverified, never automatically valid.
+No candidate has been simulated here; do not assert its true feasibility.
+
+Shared neighbor table: {neighbor_table}
+
+For each candidate, the ordered neighbor_ids are exactly its Top-3 retrieval
+results. Compare its complete parameter vector with each referenced row;
+calculate any needed per-parameter deltas or ratios yourself. These are not
+precomputed because they are derivable from the two vectors.
+Candidate cases: {candidate_cases}
+
+Return JSON only, exactly:
+{"predictions":[{"candidate_id":"<id>","predicted_metrics":{
+"integration_step_error_v":<number>,"accumulation_error_v":<number>}}]}
+Return all candidate IDs exactly once, both finite numeric metrics per ID,
+and no validity prediction, uncertainty, reasoning or extra fields. The
+existing parser and Acquisition consume numerical predictions only; these
+instructions do not add a feasibility model or change that contract.

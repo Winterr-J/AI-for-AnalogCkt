@@ -128,6 +128,12 @@ def write_completed_run(
         "data_expansion_mode": data_expansion_mode,
         "iterations_completed": result.get("iterations_completed"),
         "stop_reason": result.get("stop_reason"),
+        "stop_on_meets_spec": result.get("stop_on_meets_spec", True),
+        "d0_meets_spec_count": result.get("d0_meets_spec_count"),
+        "al_meets_spec_count": result.get("al_meets_spec_count"),
+        "d0_best_metrics": result.get("d0_best_metrics"),
+        "al_best_metrics": result.get("al_best_metrics"),
+        "al_improved_over_d0": result.get("al_improved_over_d0"),
         "simulation_valid": status.get("simulation_valid"),
         "functional_valid": functional_valid,
         "meets_spec": status.get("meets_spec"),
@@ -135,8 +141,30 @@ def write_completed_run(
         "total_timing": total_timing,
         "total_tokens": total_tokens,
         "llm_calls": result.get("llm_calls"),
+        "llm_inference_seconds": result.get("llm_inference_seconds"),
+        "llm_token_usage_complete": result.get("llm_token_usage_complete"),
         "evaluation_counts": result.get("evaluation_counts", {}),
+        "spice_analysis_counts": result.get("spice_analysis_counts", {}),
     }
+    if circuit_type == "LDO":
+        summary.update({
+            "best_real_spice_sample_id": final_record.get("sample_id") if final_record else None,
+            "best_real_spice_source": (
+                final_record.get("data_source", final_record.get("sampling_source"))
+                if final_record else None
+            ),
+            "best_real_spice_constraint_feasible": status.get("performance_constraints_met"),
+            "best_real_spice_success": status.get("meets_spec"),
+            "d0_record_count": result.get("evaluation_counts", {}).get("initial_d0_records_loaded"),
+        })
+    if result.get("sample_hold_pilot_execution") is not None:
+        summary["sample_hold_pilot_execution"] = result[
+            "sample_hold_pilot_execution"
+        ]
+    if result.get("sc_amplifier_al_execution") is not None:
+        summary["sc_amplifier_al_execution"] = result[
+            "sc_amplifier_al_execution"
+        ]
     _write_json(Path(run_context["run_directory"]) / "summary.json", summary)
 
     row = {

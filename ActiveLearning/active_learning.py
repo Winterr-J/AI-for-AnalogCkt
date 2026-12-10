@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import math
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from ActiveLearning.acquisition import select_next_candidate
 from ActiveLearning.acquisition.acquisition import SEMANTIC_NEAR_TIE_TAU
 from ActiveLearning.data_expansion import expand_candidates
+from ActiveLearning.data_expansion.data_expander import ensure_candidates_in_domain
 from ActiveLearning.experiment_logging import append_jsonl_record
 from ActiveLearning.inverse_design import (
     call_inverse_design_llm,
@@ -50,10 +52,53 @@ def _sum_token_usage(entries):
     }
 
 
-def _recompute_initial_meets_spec(records, target_specs):
+def _has_required_success_gates(record, circuit_type=None):
+    """Respect explicit validity verdicts; retain legacy performance-only AL records."""
+    status = record.get("status")
+    if not isinstance(status, Mapping):
+        status = record
+    if (status.get("parameter_valid") is not True
+            or status.get("simulation_valid") is not True):
+        return False
+    # Measurement validity is a VREF-era field; absence in legacy records is
+    # not an invented failure, but an explicit False/None cannot be bypassed.
+    is_voltage_reference = (
+        circuit_type == "VoltageReference"
+        or record.get("circuit_type") == "VoltageReference"
+    )
+    is_ldo = circuit_type == "LDO" or record.get("circuit_type") == "LDO"
+    is_sc_amplifier = circuit_type == "SCAmplifier" or record.get("circuit_type") == "SCAmplifier"
+    is_oscillator = circuit_type == "Oscillator" or record.get("circuit_type") == "Oscillator"
+    if is_oscillator:
+        return (status.get("parameter_valid") is True
+                and status.get("simulation_valid") is True
+                and status.get("measurement_valid") is True
+                and status.get("functional_valid") is True)
+    if ((is_voltage_reference or is_ldo or is_sc_amplifier or "measurement_valid" in status)
+            and status.get("measurement_valid") is not True):
+        return False
+    if (is_ldo or is_sc_amplifier) and status.get("functional_valid") is not True:
+        return False
+    if "functional_valid" in status:
+        return (status["functional_valid"] is True
+                and status.get("functional_feasible") is not False)
+    # Legacy CurrentMirror performance-only records explicitly use None here.
+    return ("functional_feasible" in status
+            and (status["functional_feasible"] is True
+                 or status["functional_feasible"] is None))
+
+
+def _recompute_initial_meets_spec(records, target_specs, circuit_type=None, *,
+                                  frequency_target_hz=None,
+                                  require_full_joint_validity=False):
     """Refresh initial-record feasibility for the current experiment targets."""
     first_feasible = None
     for record in records:
+        sc_filter_v2 = (
+            circuit_type == "SCFilter"
+            and isinstance(record.get("diagnostics"), Mapping)
+            and record["diagnostics"].get("target_schema_version") == "scfilter_two_point_v2"
+        )
         status = record.get("status")
         if isinstance(status, Mapping):
             simulation_valid = status.get("simulation_valid")
@@ -61,10 +106,33 @@ def _recompute_initial_meets_spec(records, target_specs):
             simulation_valid = record.get("simulation_valid")
 
         metrics = record.get("metrics")
+        if frequency_target_hz is not None:
+            if (not isinstance(frequency_target_hz, (int, float))
+                    or isinstance(frequency_target_hz, bool)
+                    or not math.isfinite(frequency_target_hz)
+                    or frequency_target_hz <= 0
+                    or not isinstance(metrics, dict)):
+                raise ValueError("Oscillator history requires a finite positive target and mutable metrics")
+            frequency = metrics.get("oscillation_frequency_hz")
+            metrics["frequency_error"] = (
+                abs(float(frequency) - frequency_target_hz) / frequency_target_hz
+                if isinstance(frequency, (int, float))
+                and not isinstance(frequency, bool) and math.isfinite(frequency)
+                else None
+            )
         if simulation_valid is True and isinstance(metrics, Mapping):
-            meets_spec = check_meets_spec(metrics, target_specs)["meets_spec"]
+            numerical_result = check_meets_spec(metrics, target_specs)["meets_spec"]
+            meets_spec = (
+                _has_required_success_gates(
+                    record, "Oscillator" if require_full_joint_validity else circuit_type)
+                if numerical_result is True else numerical_result
+            )
         else:
-            meets_spec = None
+            # The SCFilter V2 experiment explicitly relabels unavailable or
+            # invalid historical measurements as failed, never as unevaluated.
+            meets_spec = False if sc_filter_v2 else None
+        if sc_filter_v2:
+            meets_spec = meets_spec is True
 
         if isinstance(status, dict):
             status["meets_spec"] = meets_spec
@@ -76,7 +144,120 @@ def _recompute_initial_meets_spec(records, target_specs):
     return first_feasible
 
 
-def _make_logged_llm_client(client, usage_log, iteration, stage):
+def _best_observed_metrics(records, target_specs):
+    """Per-metric best among valid observations; no synthetic combined score."""
+    if not isinstance(target_specs, Mapping):
+        return {}
+    best = {}
+    for name, spec in target_specs.items():
+        candidates = []
+        for record in records:
+            status = record.get("status")
+            if not isinstance(status, Mapping):
+                continue
+            if (status.get("simulation_valid") is not True
+                    or status.get("functional_valid") is False
+                    or status.get("functional_feasible") is False):
+                continue
+            metrics = record.get("metrics")
+            if not isinstance(metrics, Mapping):
+                continue
+            value = metrics.get(name)
+            try:
+                measured = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(measured):
+                candidates.append(measured)
+        if not candidates:
+            continue
+        operator = spec["operator"]
+        if operator in {"<", "<="}:
+            best[name] = min(candidates)
+        elif operator in {">", ">="}:
+            best[name] = max(candidates)
+        elif operator == "==":
+            target = float(spec["value"])
+            best[name] = min(candidates, key=lambda value: abs(value - target))
+    return best
+
+
+def _best_ldo_observed_record(records, target_specs):
+    """Rank only valid measured records: three hard constraints, then Iq."""
+    constraints = ("output_voltage_error", "line_regulation_v_per_v", "load_regulation_ohm")
+    objective = "iq_main_no_load_a"
+    ranked = []
+    for record in records:
+        if not _has_required_success_gates(record, "LDO"):
+            continue
+        metrics = record.get("metrics") or {}
+        try:
+            values = {key: float(metrics[key]) for key in (*constraints, objective)}
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(math.isfinite(value) for value in values.values()):
+            continue
+        violation = max(
+            max(0.0, (values[key] - float(target_specs[key]["value"]))
+                / float(target_specs[key]["value"]))
+            for key in constraints
+        )
+        ranked.append(((violation > 0.0, violation, values[objective]), record))
+    return min(ranked, key=lambda pair: pair[0])[1] if ranked else None
+
+
+def _analysis_totals(records):
+    sources = {
+        "analysis_count": "attempted_backend_calls",
+        "completed_backend_calls": "completed_backend_calls",
+        "native_run_attempts": "native_run_attempts",
+        "native_run_returns": "native_run_returns",
+    }
+    totals = {prefix: {"op": 0, "ac": 0, "records_reporting": 0}
+              for prefix in sources.values()}
+    for record in records:
+        diagnostics = record.get("diagnostics") or {}
+        for source, prefix in sources.items():
+            counts = diagnostics.get(source)
+            if not isinstance(counts, Mapping):
+                continue
+            totals[prefix]["records_reporting"] += 1
+            for kind in ("op", "ac"):
+                value = counts.get(kind)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    totals[prefix][kind] += value
+    for counts in totals.values():
+        if counts["records_reporting"] != len(records):
+            counts["complete_coverage"] = False
+        else:
+            counts["complete_coverage"] = True
+        if counts["records_reporting"] == 0:
+            counts["op"] = counts["ac"] = None
+    return totals
+
+
+def _improved_over_d0(d0_best, al_best, target_specs):
+    """Compare each metric independently with the original D0 observations."""
+    if not isinstance(target_specs, Mapping):
+        return {}
+    improvement = {}
+    for name, spec in target_specs.items():
+        if name not in d0_best or name not in al_best:
+            improvement[name] = None
+        elif spec["operator"] in {"<", "<="}:
+            improvement[name] = al_best[name] < d0_best[name]
+        elif spec["operator"] in {">", ">="}:
+            improvement[name] = al_best[name] > d0_best[name]
+        elif spec["operator"] == "==":
+            target = float(spec["value"])
+            improvement[name] = (
+                abs(al_best[name] - target) < abs(d0_best[name] - target)
+            )
+    return improvement
+
+
+def _make_logged_llm_client(client, usage_log, iteration, stage, *,
+                            request_log=None, request_limit=None, request_path=None):
     if client is not None and not callable(client):
         return client
 
@@ -94,25 +275,45 @@ def _make_logged_llm_client(client, usage_log, iteration, stage):
 
     def logged(prompt):
         nonlocal round_number
+        if request_log is not None and request_limit is not None and len(request_log) >= request_limit:
+            raise RuntimeError("LDO LLM logical call budget exhausted")
         round_number += 1
         context = {
             "iteration": iteration,
             "stage": stage,
             "round": round_number,
         }
-        if client is None:
-            return call_inverse_design_llm(
-                prompt,
-                usage_log=usage_log,
-                usage_context=context,
-            )
-
-        kwargs = {}
-        if accepts_kwargs or "usage_log" in parameters:
-            kwargs["usage_log"] = usage_log
-        if accepts_kwargs or "usage_context" in parameters:
-            kwargs["usage_context"] = context
-        return client(prompt, **kwargs)
+        started = time.perf_counter()
+        usage_before = len(usage_log)
+        try:
+            if client is None:
+                response = call_inverse_design_llm(
+                    prompt, usage_log=usage_log, usage_context=context,
+                )
+            else:
+                kwargs = {}
+                if accepts_kwargs or "usage_log" in parameters:
+                    kwargs["usage_log"] = usage_log
+                if accepts_kwargs or "usage_context" in parameters:
+                    kwargs["usage_context"] = context
+                response = client(prompt, **kwargs)
+        except Exception as error:
+            event = {**context, "status": "error", "error_type": type(error).__name__,
+                     "elapsed_seconds": time.perf_counter() - started,
+                     "token_usage_recorded": len(usage_log) > usage_before}
+            if request_log is not None:
+                request_log.append(event)
+                if request_path is not None:
+                    append_jsonl_record(request_path, event)
+            raise
+        event = {**context, "status": "success",
+                 "elapsed_seconds": time.perf_counter() - started,
+                 "token_usage_recorded": len(usage_log) > usage_before}
+        if request_log is not None:
+            request_log.append(event)
+            if request_path is not None:
+                append_jsonl_record(request_path, event)
+        return response
 
     return logged
 
@@ -127,22 +328,43 @@ def run_active_learning(
     *,
     runtime=None,
     max_iterations=10,
+    stop_on_meets_spec=True,
     beta=0.7,
     acquisition_mode="conservative_feasibility",
     context_k=5,
     retrieval_k=3,
     committee_size=5,
+    prediction_prompt_version="v1",
     data_expansion_seed=42,
     data_expansion_config=None,
+    candidate_expander=None,
     output_dir=None,
     run_id=None,
     llm_client=None,
     validity_config=None,
+    max_llm_logical_calls=None,
+    execution_guard=None,
+    frequency_target_hz=None,
+    require_full_joint_validity=False,
 ):
     """Run the V1 loop and return records, logs, timing, and token usage."""
+    if not isinstance(stop_on_meets_spec, bool):
+        raise ValueError("stop_on_meets_spec must be a boolean")
     run_start = time.perf_counter()
     iteration_log = []
     llm_usage_log = []
+    circuit_type = circuit_info.get("circuit_type")
+    llm_request_log = [] if circuit_type in {"LDO", "SCAmplifier"} else None
+    if llm_request_log is not None:
+        if llm_client is not None and not callable(llm_client):
+            raise TypeError("guarded LLM client must be callable")
+        if max_llm_logical_calls is not None and (
+                type(max_llm_logical_calls) is not int or max_llm_logical_calls < 1):
+            raise ValueError("max_llm_logical_calls must be a positive integer")
+    llm_request_path = (
+        Path(output_dir) / "llm_requests.jsonl"
+        if llm_request_log is not None and output_dir is not None else None
+    )
     final_record = None
     stop_reason = "max_iterations"
     stage_totals = {f"{stage}_seconds": 0.0 for stage in _STAGE_NAMES}
@@ -154,8 +376,59 @@ def run_active_learning(
     validity_settings = {**VALIDITY_V1_DEFAULTS, **(validity_config or {})}
     expansion_config = data_expansion_config or {}
     expansion_mode = expansion_config.get("mode", "v1")
-    if expansion_mode not in {"v1", "v2"}:
-        raise ValueError("data_expansion.mode must be v1 or v2")
+    if candidate_expander is None:
+        if expansion_mode not in {"v1", "v2"}:
+            raise ValueError("data_expansion.mode must be v1 or v2")
+    elif not callable(candidate_expander):
+        raise ValueError("candidate expander must be callable")
+    elif circuit_type == "SCIntegrator" and expansion_mode == "sc_integrator_hybrid_v1":
+        from ActiveLearning.sc_integrator_hybrid_expansion import (
+            HybridCandidateExpander, QUOTAS, VERSION,
+        )
+
+        if (not isinstance(candidate_expander, HybridCandidateExpander)
+                or expansion_config.get("strategy_version") != VERSION
+                or expansion_config.get("generator_sha256") != candidate_expander.source_sha256
+                or expansion_config.get("quotas") != QUOTAS):
+            raise ValueError("SCIntegrator hybrid expander/config identity mismatch")
+    elif circuit_type == "SCAmplifier" and expansion_mode == "sc_amplifier_0269_hybrid_v1":
+        from ActiveLearning.sc_amplifier_hybrid_expansion import (
+            HybridCandidateExpander, QUOTAS, VERSION,
+        )
+
+        if (not isinstance(candidate_expander, HybridCandidateExpander)
+                or expansion_config.get("strategy_version") != VERSION
+                or expansion_config.get("generator_sha256") != candidate_expander.source_sha256
+                or expansion_config.get("quotas") != QUOTAS):
+            raise ValueError("SCAmplifier hybrid expander/config identity mismatch")
+    elif circuit_type == "SCFilter" and expansion_mode == "sc_filter_hybrid_v1":
+        from ActiveLearning.sc_filter_hybrid_expansion import (
+            HybridCandidateExpander, QUOTAS, VERSION, generator_sha256,
+        )
+        if circuit_info.get("circuit_id") == "circuit_0650":
+            from ActiveLearning.sc_filter_0650_hybrid_expansion import (
+                HybridCandidateExpander as Hybrid0650Expander,
+                generator_sha256 as generator_0650_sha256,
+                grouping_sha256,
+            )
+            valid = (type(candidate_expander) is Hybrid0650Expander
+                     and expansion_config == {
+                         "mode": "sc_filter_hybrid_v1", "strategy_version": VERSION,
+                         "generator_sha256": generator_0650_sha256(),
+                         "grouping_sha256": grouping_sha256(), "quotas": QUOTAS}
+                     and candidate_expander.source_sha256 == generator_0650_sha256()
+                     and candidate_expander.group_sha256 == grouping_sha256())
+        else:
+            valid = (type(candidate_expander) is HybridCandidateExpander
+                     and expansion_config == {"mode": "sc_filter_hybrid_v1",
+                                              "strategy_version": VERSION,
+                                              "generator_sha256": generator_sha256(),
+                                              "quotas": QUOTAS}
+                     and candidate_expander.source_sha256 == generator_sha256())
+        if not valid:
+            raise ValueError("SCFilter hybrid expander/config identity mismatch")
+    else:
+        raise ValueError("candidate expander is restricted to reviewed Hybrid V1 modes")
     if validity_settings["mode"] not in {"performance_tiebreak", "semantic_near_tie"}:
         raise ValueError("unsupported validity mode")
     if (
@@ -177,25 +450,55 @@ def run_active_learning(
         else None
     )
 
-    initial_feasible_record = _recompute_initial_meets_spec(records, target_specs)
-    if initial_feasible_record is not None:
+    initial_feasible_record = _recompute_initial_meets_spec(
+        records, target_specs, circuit_type,
+        frequency_target_hz=frequency_target_hz,
+        require_full_joint_validity=require_full_joint_validity,
+    )
+    d0_record_count = len(records)
+    d0_meets_spec_count = sum(
+        (
+            record["status"].get("meets_spec")
+            if isinstance(record.get("status"), Mapping)
+            else record.get("meets_spec")
+        ) is True and _has_required_success_gates(record, circuit_type)
+        for record in records
+    )
+    d0_best_metrics = _best_observed_metrics(records, target_specs)
+    if stop_on_meets_spec and initial_feasible_record is not None:
         return {
             "records": records,
             "iteration_log": iteration_log,
             "iterations_completed": 0,
             "stop_reason": "initial_d0_meets_spec",
-            "best_or_final_record": initial_feasible_record,
+            "stop_on_meets_spec": stop_on_meets_spec,
+            "d0_meets_spec_count": d0_meets_spec_count,
+            "al_meets_spec_count": 0,
+            "d0_best_metrics": d0_best_metrics,
+            "al_best_metrics": {},
+            "al_improved_over_d0": _improved_over_d0(
+                d0_best_metrics, {}, target_specs
+            ),
+            "best_or_final_record": (
+                _best_ldo_observed_record(records, target_specs) or initial_feasible_record
+                if circuit_type == "LDO" else initial_feasible_record
+            ),
             "total_timing": {
                 "total_seconds": time.perf_counter() - run_start,
                 **stage_totals,
             },
             "total_tokens": _sum_token_usage(llm_usage_log),
             "llm_calls": 0,
+            "llm_inference_seconds": 0.0,
+            "llm_token_usage_complete": True,
             "evaluation_counts": evaluation_counts,
+            "spice_analysis_counts": {"d0": _analysis_totals(records), "al": _analysis_totals([])},
         }
 
     for iteration_index in range(max_iterations):
         iteration = iteration_index + 1
+        if execution_guard is not None:
+            execution_guard.transition(iteration, "ITERATION_STARTED")
         history_size_before_iteration = len(records)
         validity_memory_size_before_iteration = (
             len(validity_memory.entries) if validity_memory is not None else 0
@@ -205,7 +508,9 @@ def run_active_learning(
         timing = {}
 
         inverse_client = _make_logged_llm_client(
-            llm_client, llm_usage_log, iteration, "inverse_design"
+            llm_client, llm_usage_log, iteration, "inverse_design",
+            request_log=llm_request_log, request_limit=max_llm_logical_calls,
+            request_path=llm_request_path,
         )
         start = time.perf_counter()
         inverse_result = propose_inverse_design_seed(
@@ -217,6 +522,8 @@ def run_active_learning(
             llm_client=inverse_client,
         )
         timing["inverse_design_seconds"] = time.perf_counter() - start
+        if execution_guard is not None:
+            execution_guard.transition(iteration, "INVERSE_DESIGN_COMPLETED")
         if inverse_result["parameter_valid"] is not True:
             raise ValueError("Inverse-design seed failed parameter validation")
         x_seed = inverse_result["x_seed"]
@@ -233,7 +540,7 @@ def run_active_learning(
             }
 
         start = time.perf_counter()
-        candidates, expansion_diagnostics = expand_candidates(
+        candidates, expansion_diagnostics = (candidate_expander or expand_candidates)(
             x_seed,
             parameter_template,
             seed=effective_expansion_seed,
@@ -241,11 +548,23 @@ def run_active_learning(
             return_diagnostics=True,
             **({"mode": "v2", "v2_config": expansion_config} if expansion_mode == "v2" else {}),
         )
+        if circuit_type == "LDO":
+            ensure_candidates_in_domain(candidates, parameter_template)
         timing["data_expansion_seconds"] = time.perf_counter() - start
+        if execution_guard is not None:
+            execution_guard.transition(iteration, "EXPANSION_COMPLETED")
 
         prediction_client = _make_logged_llm_client(
-            llm_client, llm_usage_log, iteration, "performance_prediction"
+            llm_client, llm_usage_log, iteration, "performance_prediction",
+            request_log=llm_request_log, request_limit=max_llm_logical_calls,
+            request_path=llm_request_path,
         )
+        def persist_prediction_rejection(entry):
+            if output_dir is not None:
+                append_jsonl_record(
+                    Path(output_dir) / "performance_prediction_rejections.jsonl",
+                    {**({"run_id": run_id} if run_id is not None else {}), **entry},
+                )
         start = time.perf_counter()
         predictions = predict_candidate_performance(
             candidates,
@@ -255,9 +574,17 @@ def run_active_learning(
             parameter_template=parameter_template,
             retrieval_k=retrieval_k,
             committee_size=committee_size,
+            prompt_version=prediction_prompt_version,
             llm_client=prediction_client,
+            **({
+                "iteration": iteration,
+                "usage_log": llm_usage_log,
+                "retry_diagnostic_sink": persist_prediction_rejection,
+            } if circuit_type == "Oscillator" else {}),
         )
         timing["performance_prediction_seconds"] = time.perf_counter() - start
+        if execution_guard is not None:
+            execution_guard.transition(iteration, "PREDICTION_COMPLETED")
 
         start = time.perf_counter()
         validity_by_candidate_id = (
@@ -285,6 +612,8 @@ def run_active_learning(
             ),
         )
         timing["acquisition_seconds"] = time.perf_counter() - start
+        if execution_guard is not None:
+            execution_guard.transition(iteration, "ACQUISITION_COMPLETED")
 
         predictions_by_id = {
             prediction["candidate_id"]: prediction for prediction in predictions
@@ -303,6 +632,15 @@ def run_active_learning(
                 "source": candidates_by_id[scored_candidate["candidate_id"]].get(
                     "sampling_source"
                 ),
+                **({"params": candidates_by_id[scored_candidate["candidate_id"]]["params"]}
+                   if expansion_mode in {"sc_amplifier_0269_hybrid_v1", "sc_filter_hybrid_v1"} else {}),
+                **({key: candidates_by_id[scored_candidate["candidate_id"]][key]
+                    for key in ("candidate_fingerprint", "modified_parameters",
+                                "normalized_distance", "source_anchor", "group_identity",
+                                "hybrid_seed", "modified_before_after", "group_devices",
+                                "family")
+                    if key in candidates_by_id[scored_candidate["candidate_id"]]}
+                   if expansion_mode == "sc_filter_hybrid_v1" else {}),
                 **{
                     key: candidates_by_id[scored_candidate["candidate_id"]][key]
                     for key in ("requested_radius", "actual_seed_distance", "sampling_mode")
@@ -350,14 +688,45 @@ def run_active_learning(
         evaluation_counts["new_real_spice_evaluations"] += 1
         evaluation_counts["real_spice_evaluations"] += 1
         real_spice_evaluation_index = evaluation_counts["new_real_spice_evaluations"]
-        new_record = evaluate_selected_candidate(
-            evaluation_candidate,
-            adapter,
-            target_specs,
-            **evaluation_options,
-        )
+        if execution_guard is None:
+            new_record = evaluate_selected_candidate(
+                evaluation_candidate,
+                adapter,
+                target_specs,
+                **evaluation_options,
+            )
+        else:
+            execution_guard.commit_candidate(iteration, evaluation_candidate)
+            new_record = execution_guard.evaluate_candidate(
+                iteration, evaluation_candidate, adapter, target_specs,
+                evaluation_options,
+            )
+        if circuit_type == "LDO":
+            status = new_record["status"]
+            status["meets_spec"] = (
+                _has_required_success_gates(new_record, circuit_type)
+                and check_meets_spec(new_record["metrics"], target_specs)["meets_spec"] is True
+            ) if status.get("simulation_valid") is True else None
+        if require_full_joint_validity:
+            status = new_record["status"]
+            status["meets_spec"] = bool(
+                _has_required_success_gates(new_record, "Oscillator")
+                and check_meets_spec(new_record["metrics"], target_specs)["meets_spec"] is True
+            )
+        if expansion_mode == "sc_amplifier_0269_hybrid_v1":
+            new_record["candidate_source"] = selected["sampling_source"]
         timing["real_spice_seconds"] = time.perf_counter() - start
         new_record["iteration"] = iteration
+        if (circuit_type == "SCFilter" and circuit_info.get("circuit_id") == "circuit_0650"
+                and expansion_mode == "sc_filter_hybrid_v1"
+                and getattr(candidate_expander, "experiment_id", None)
+                == "sc_filter_0650_limited_al_hybrid_v1_clean_run_002"):
+            # Bind only durable feedback from this isolated execution to the
+            # proposal/dedup history. Numeric prediction filtering is unchanged.
+            new_record["circuit_id"] = circuit_info["circuit_id"]
+            new_record["al_experiment_id"] = candidate_expander.experiment_id
+        if execution_guard is not None:
+            execution_guard.commit_record(iteration, new_record, records)
         records.append(new_record)
         new_validity_entry = (
             validity_memory.append(new_record, source="AL", iteration=iteration)
@@ -387,6 +756,7 @@ def run_active_learning(
         }
         iteration_entry = {
                 "iteration": iteration,
+                "stop_on_meets_spec": stop_on_meets_spec,
                 "history_size_before_iteration": history_size_before_iteration,
                 "validity_memory_size_before_iteration": validity_memory_size_before_iteration,
                 "validity_memory_size_after_iteration": (
@@ -487,7 +857,11 @@ def run_active_learning(
                 "metric_scores": x_next["metric_scores"],
                 "simulation_valid": new_record["status"]["simulation_valid"],
                 "functional_valid": new_record["status"].get("functional_valid"),
+                "measurement_valid": new_record["status"].get("measurement_valid"),
+                "performance_constraints_met": new_record["status"].get("performance_constraints_met"),
                 "meets_spec": new_record["status"]["meets_spec"],
+                "failure_reasons": new_record.get("failure_reasons", []),
+                "analysis_count": (new_record.get("diagnostics") or {}).get("analysis_count"),
                 "real_spice_evaluation_index": real_spice_evaluation_index,
                 "metrics": new_record["metrics"],
                 "timing": timing,
@@ -506,11 +880,15 @@ def run_active_learning(
                 iteration_entry,
             )
             _save_jsonl(llm_usage_log, output_dir, "llm_usage.jsonl")
+        if execution_guard is not None:
+            execution_guard.transition(iteration, "ITERATION_COMPLETED")
 
-        if new_record["status"]["meets_spec"] is True:
+        if (stop_on_meets_spec and new_record["status"]["meets_spec"] is True
+                and _has_required_success_gates(new_record, circuit_type)):
             stop_reason = "meets_spec"
             break
 
+    al_best_metrics = _best_observed_metrics(records[d0_record_count:], target_specs)
     total_timing = {
         "total_seconds": time.perf_counter() - run_start,
         **stage_totals,
@@ -520,9 +898,36 @@ def run_active_learning(
         "iteration_log": iteration_log,
         "iterations_completed": len(iteration_log),
         "stop_reason": stop_reason,
-        "best_or_final_record": final_record,
+        "stop_on_meets_spec": stop_on_meets_spec,
+        "d0_meets_spec_count": d0_meets_spec_count,
+        "al_meets_spec_count": sum(
+            entry["simulation_valid"] is True and entry["meets_spec"] is True
+            and _has_required_success_gates(record, circuit_type)
+            for entry, record in zip(iteration_log, records[d0_record_count:])
+        ),
+        "d0_best_metrics": d0_best_metrics,
+        "al_best_metrics": al_best_metrics,
+        "al_improved_over_d0": _improved_over_d0(
+            d0_best_metrics, al_best_metrics, target_specs
+        ),
+        "best_or_final_record": (
+            _best_ldo_observed_record(records, target_specs)
+            if circuit_type == "LDO" else final_record
+        ),
         "total_timing": total_timing,
         "total_tokens": _sum_token_usage(llm_usage_log),
-        "llm_calls": len(llm_usage_log),
+        "llm_calls": len(llm_request_log) if llm_request_log is not None else len(llm_usage_log),
+        "llm_inference_seconds": (
+            sum(entry["elapsed_seconds"] for entry in llm_request_log)
+            if llm_request_log is not None else None
+        ),
+        "llm_token_usage_complete": (
+            all(entry["token_usage_recorded"] for entry in llm_request_log)
+            if llm_request_log is not None else True
+        ),
         "evaluation_counts": evaluation_counts,
+        "spice_analysis_counts": {
+            "d0": _analysis_totals(records[:d0_record_count]),
+            "al": _analysis_totals(records[d0_record_count:]),
+        },
     }

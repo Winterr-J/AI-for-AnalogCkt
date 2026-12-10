@@ -1,0 +1,16 @@
+Predict gain_error for every new SCAmplifier circuit_0269 candidate using only the supplied measured SPICE history. Predictions are LLM estimates, not simulations, measurements, validity decisions, or target-satisfaction claims. Do not change candidate parameters.
+
+Circuit task and frozen operating conditions: {circuit_info}
+Parameter order: {parameter_order}
+Shared nominal parameter baseline: {parameter_baseline}
+Independent logarithmic Stage B parameter definitions: {parameter_definitions}
+Prediction metric definition: {performance_definitions}
+Shared measured historical pool (each observation appears once): {historical_pool}
+Candidate cases with nearest-first Top-3 links: {prediction_cases}
+
+For every positive parameter vector, ratio_to_nominal follows parameter_order. Each neighbor link refers to a historical-pool ID; log10_candidate_over_neighbor follows the same order and equals log10(candidate/history). Use all three links as local evidence. Functional-invalid history is explicitly labeled and is diagnostic risk evidence, not an unlabeled normal-performance example.
+
+The only predicted/acquisition metric is gain_error, minimized and defined for the configured nonzero signed target as abs(sampled_gain_signed-gain_target)/abs(gain_target). Historical gain_error values were recomputed from saved sampled_gain_signed for this request's gain_target. output_headroom_v is measured context and a separate formal constraint; do not predict it or add it to acquisition. Do not copy a neighbor blindly, force estimates toward thresholds, invent SPICE results, or return uncertainty fields; the existing five-call committee computes uncertainty externally.
+
+Return JSON only, with every candidate ID exactly once and finite numbers, using the existing parser format:
+{"predictions":[{"candidate_id":"<exact candidate ID>","predicted_metrics":{"gain_error":0.0}}]}

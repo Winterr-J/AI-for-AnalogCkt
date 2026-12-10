@@ -1,0 +1,34 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: sc_filter
+  template_version: sc_filter_native_canary_v1
+  active_metrics: [cutoff_frequency_error]
+  metrics:
+    passband_gain_db:
+      unit: dB
+      direction: diagnostic_only
+    cutoff_frequency_hz:
+      unit: Hz
+      direction: diagnostic_only
+    cutoff_frequency_error:
+      unit: ratio
+      direction: minimize
+    stopband_attenuation_db:
+      unit: dB
+      direction: diagnostic_only
+    average_power_w:
+      unit: W
+      direction: diagnostic_only
+    reference_gain_db:
+      unit: dB
+      direction: maximize
+      description: Gain measured at the configured reference frequency
+    comparison_gain_db:
+      unit: dB
+      direction: diagnostic_only
+      description: Gain measured at the configured comparison frequency
+    gain_separation_db:
+      unit: dB
+      direction: maximize
+      description: Reference gain minus comparison gain
+  measurement_quality_threshold_status: PROVISIONAL

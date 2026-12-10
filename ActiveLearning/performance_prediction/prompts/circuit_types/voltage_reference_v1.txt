@@ -1,0 +1,16 @@
+VOLTAGE REFERENCE V1 PERFORMANCE-PREDICTION GUIDANCE
+
+Predict under the fixed topology and conditions in circuit_info, using only
+the retrieved measured historical neighbors. For the Book625 configuration,
+the external 150 microampere source, NPN_IDEAL model, VOUT1/0 output, and
+25 C nominal / -40 to 125 C in 5 C steps (34 points) are immutable.
+
+Return exactly the metric keys listed in performance_definitions: signed
+reference_voltage_v at nominal temperature and nonnegative
+temperature_coefficient_ppm_per_c for the full 165 C range. The latter uses
+Vpp / (abs(VREF_nominal) * 165) * 1e6; Vpp is the complete sweep maximum
+minus minimum. Do not supply an invented Vpp value or an extra relative-error
+key. The runtime derives reference_voltage_relative_error deterministically
+as abs(predicted VREF - 1.25 V) / 1.25 V before acquisition. These are model
+predictions, never claimed SPICE measurements. Follow the generic JSON-only
+predictions schema and preserve each candidate_id exactly.

@@ -1,0 +1,23 @@
+{
+  "circuit_id": "circuit_0269",
+  "clock_period_s": 1e-6,
+  "cycle_zero_s": 0.0,
+  "sample_offset_s": 3.5e-7,
+  "aperture_start_s": 3e-7,
+  "aperture_end_s": 4e-7,
+  "measurement_cycles": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+  "baseline_vin1_v": 1.65,
+  "baseline_vin2_v": 1.65,
+  "perturbed_vin1_v": 1.655,
+  "perturbed_vin2_v": 1.645,
+  "vdd_v": 3.3,
+  "vss_v": 0.0,
+  "clock_high_v": 3.3,
+  "clock_low_v": 0.0,
+  "phase_tolerance_v": 0.05,
+  "input_tolerance_v": 0.0001,
+  "rail_tolerance_v": 0.001,
+  "maximum_waveform_gap_s": 1e-8,
+  "numerical_response_floor_v": 1e-8,
+  "maximum_relative_cycle_dispersion": 0.5
+}

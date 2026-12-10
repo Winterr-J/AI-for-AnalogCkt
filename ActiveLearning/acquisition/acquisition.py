@@ -9,14 +9,85 @@ _EPSILON = 1.0e-12
 _CONSERVATIVE_MODE = "conservative_feasibility"
 _MEAN_ONLY_MODE = "mean_only_feasibility"
 _UNCERTAINTY_REWARD_MODE = "uncertainty_reward"
+_LDO_CONSTRAINED_MODE = "ldo_constrained_iq"
+_LDO_CONSTRAINTS = (
+    "output_voltage_error", "line_regulation_v_per_v", "load_regulation_ohm",
+)
+_LDO_OBJECTIVE = "iq_main_no_load_a"
 _SUPPORTED_MODES = {
     _CONSERVATIVE_MODE,
     _MEAN_ONLY_MODE,
     _UNCERTAINTY_REWARD_MODE,
+    _LDO_CONSTRAINED_MODE,
 }
 _V1_VALIDITY_MODE = "performance_tiebreak"
 _V1_1_VALIDITY_MODE = "semantic_near_tie"
 SEMANTIC_NEAR_TIE_TAU = 0.025
+
+
+def _select_ldo_constrained(predictions, performance_template, target_specs, kappa):
+    """Risk-feasible first; minimize optimistic Iq, or recover feasibility."""
+    names = set(_LDO_CONSTRAINTS) | {_LDO_OBJECTIVE}
+    if (set(performance_template["performance_template"]["active_metrics"]) != names
+            or set(target_specs) != names):
+        raise ValueError("LDO constrained acquisition requires the four S0 metrics")
+    if not predictions:
+        raise ValueError("LDO acquisition has no predictions")
+    scored = []
+    for candidate in predictions:
+        metrics = candidate.get("prediction")
+        if not isinstance(metrics, dict) or set(metrics) != names:
+            raise ValueError("LDO acquisition requires complete predictions")
+        scores = {}
+        for name in names:
+            prediction = metrics[name]
+            if not isinstance(prediction, dict) or set(prediction) != {"mean", "std"}:
+                raise ValueError(f"invalid LDO prediction for {name}")
+            mean, std = prediction["mean"], prediction["std"]
+            if (isinstance(mean, bool) or isinstance(std, bool)
+                    or not isinstance(mean, (int, float))
+                    or not isinstance(std, (int, float))
+                    or not math.isfinite(mean) or not math.isfinite(std) or std < 0):
+                raise ValueError(f"non-finite or negative-std LDO prediction for {name}")
+            spec = target_specs[name]
+            if spec["operator"] != "<=":
+                raise ValueError("LDO S0 metrics must be minimization thresholds")
+            limit = float(spec["value"])
+            if not math.isfinite(limit) or limit <= 0:
+                raise ValueError("LDO S0 thresholds must be finite and positive")
+            risk = mean + kappa * std
+            scores[name] = {
+                "mean": mean, "std": std, "target": limit,
+                "risk_value": risk,
+                "risk_violation": max(0.0, (risk - limit) / limit),
+            }
+        violation = max(scores[name]["risk_violation"] for name in _LDO_CONSTRAINTS)
+        feasible = violation == 0.0
+        objective_lcb = scores[_LDO_OBJECTIVE]["mean"] - kappa * scores[_LDO_OBJECTIVE]["std"]
+        scored.append({
+            "candidate_id": candidate["candidate_id"], "params": candidate["params"],
+            "acquisition_mode": _LDO_CONSTRAINED_MODE, "kappa": kappa,
+            "predicted_constraint_feasible": feasible,
+            "constraint_violation_score": violation,
+            "objective_lcb_a": objective_lcb,
+            "selection_reason": (
+                "predicted_constraints_feasible_minimize_iq_lcb" if feasible
+                else "no_predicted_feasible_minimize_worst_normalized_risk_violation"
+            ),
+            "metric_scores": scores,
+            "acquisition_score": -objective_lcb if feasible else -violation,
+            "violation_score": violation,
+            "uncertainty_score": sum(scores[name]["std"] / scores[name]["target"] for name in names) / 4,
+            "std_used_for_ranking": True,
+        })
+    # max() preserves candidate order on exact ties. Iq is only a tie-breaker
+    # while restoring constraint feasibility, never a fourth hard constraint.
+    selected = max(scored, key=lambda item: (
+        item["predicted_constraint_feasible"],
+        -item["constraint_violation_score"],
+        -item["objective_lcb_a"],
+    ))
+    return selected, scored
 
 
 def _performance_semantic_class(candidate):
@@ -154,6 +225,11 @@ def select_next_candidate(
         beta = float(beta)
         if not math.isfinite(beta) or not 0.0 <= beta <= 1.0:
             raise ValueError("beta must be finite and in [0, 1]")
+    if acquisition_mode == _LDO_CONSTRAINED_MODE:
+        selected, scored = _select_ldo_constrained(
+            predictions, performance_template, target_specs, kappa
+        )
+        return (selected, scored) if return_scored else selected
 
     template = performance_template["performance_template"]
     metric_names = template["active_metrics"]

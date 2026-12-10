@@ -1,0 +1,111 @@
+schema_version: sc_integrator_fixture_v1
+circuit_id: circuit_0644
+approval_status: diagnostic_validated_fixture_review_required_for_8p6
+protocol_8p6_approved: false
+source_provenance:
+  topology_modified: false
+  files:
+    - path: dataset/circuit_0644/topology/circuit_0644.cir
+      sha256: c52c7e8ba3453f3370de654f0fc9aa66a036bd24d877e1f794f727a814128843
+    - path: dataset/circuit_0644/topology/circuit_0644.py
+      sha256: 42a1490449c9abf94e1c0a7d03d1903a3c16248b19d80acfa9c1293bd1da9442
+    - path: ActiveLearning/diagnostics/sc_integrator_second_canary_v1/fixture_configuration.json
+      sha256: 9212a92c93dad0ff80d0933ce68a107d70fb5b88c9982c2d88948e5d6ddd5991
+    - path: ActiveLearning/diagnostics/sc_integrator_second_canary_v1/analysis_results.json
+      sha256: cfef52406d3700ded47ed488515cf8275b3f62178993219a07f456c9edd32ab6
+  evidence_scope: one completed 30.2 us diagnostic canary; not an 8+6 production approval
+operating_conditions:
+  vdd_v: 3.3
+  vss_v: 0.0
+  zero_input_v: 0.0
+  delta_v: 0.005
+  clock_period_s: 1.0e-6
+  cycle_zero_s: 2.0e-7
+  clock_low_v: -1.0
+  clock_high_v: 3.3
+  clock_rise_s: 2.0e-8
+  clock_fall_s: 2.0e-8
+  external_bias:
+    VB1: 2.03
+    VB2: 0.0
+    VB3: 2.28
+    IB1_sink_A: 5.0e-5
+    IB1_output_resistance_ohm: 1.0e6
+    IB1_output_capacitance_F: 5.0e-14
+circuit_semantics:
+  architecture: four_switch_reset_sampling_noninverting_sc_integrator
+  declared_nodes: [VDD, VSS, VIN1, VCLK1, VCLK2, VB1, VB2, VB3, IB1, net71, net73, net74, VOUT1, net79, net81, net75, net84, net85]
+  declared_sources: [VDD, VIN1, VCLK1, VCLK2, VB1, VB2, VB3, IB1]
+  input_source: VIN1
+  input_node: VIN1
+  output_node: VOUT1
+  virtual_ground_minus_node: net74
+  virtual_ground_plus_node: VSS
+  clock_control_nodes: {phi1: VCLK1, phi2: VCLK2}
+  phase_windows_relative_s:
+    phi1: [1.2e-7, 4.0e-7]
+    phi2: [6.2e-7, 9.0e-7]
+  sampling_phase: phi1
+  charge_transfer_phase: phi2
+  integration_phase: phi2
+  input_update_window_relative_s: [0.0, 1.0e-7]
+  perturbation_apply_relative_s: 2.0e-8
+  capacitor_roles:
+    sampling_reset: {instance: C0, nodes: [net73, net71], nominal_F: 1.0e-12}
+    feedback_state: {instance: C1, nodes: [net74, VOUT1], nominal_F: 1.0e-11}
+  expected_response_sign: positive
+initialization:
+  method: natural
+  cycles: 8
+  adaptive_warmup: false
+  forced_capacitor_initial_conditions: false
+  nodeset: false
+  persistent_clamp: false
+  historical_startup_clock_overlap_s: [0.0, 5.0e-8]
+measurement:
+  cycles: 6
+  output_window_relative_s: [7.2e-7, 8.2e-7]
+  virtual_ground_window_relative_s: [7.2e-7, 8.2e-7]
+  output_valid_range_v: [0.1, 3.2]
+  minimum_detectable_step_v: 1.0e-5
+  minimum_consistent_step_count: 4
+  sustained_clamp_cycle_count: 4
+  maximum_waveform_gap_s: 2.0e-9
+  waveform_traces:
+    input: vin1_v
+    output: vout1_v
+    virtual_ground_minus: net74_v
+    virtual_ground_plus: vss_v
+    clocks: {phi1: vclk1_v, phi2: vclk2_v}
+models:
+  policy: one coherent diagnostic Level-1 model per polarity; no per-device threshold tuning
+  nmos: {name: NMOS_DIAG_DEP, level: 1, VTO_V: -0.3, KP_A_per_V2: 2.0e-4, LAMBDA_per_V: 0.02, GAMMA_sqrt_V: 0.4, PHI_V: 0.6}
+  pmos: {name: PMOS_DIAG_ENH, level: 1, VTO_V: -0.7, KP_A_per_V2: 1.0e-4, LAMBDA_per_V: 0.02, GAMMA_sqrt_V: 0.4, PHI_V: 0.6}
+  nominal_geometry_m: {nmos_width: 1.0e-5, pmos_width: 2.0e-5, mos_length: 1.0e-6}
+  provenance: sc_integrator_second_canary_v1_only
+bounded_smoke:
+  status: SMOKE_REVIEW_READY
+  review_basis: current_task_fixture_review_only
+  production_approval_unchanged: true
+  max_nominal_candidates: 1
+  max_logical_transients: 2
+  retry_count: 0
+  input_transition_s: 5.0e-9
+  backend:
+    engine: ngspice_shared_via_pyspice
+    pyspice_version: '1.5'
+    ngspice_version: 46
+    ngspice_library_sha256: e5ef5b70cfd08a63cdfdb40fa2b610735921f624c53848363f33b20d05169576
+  solver:
+    temperature_c: 27.0
+    method: gear
+    max_order: 2
+    trtol: 1.0
+    chgtol_c: 1.0e-16
+    step_time_s: 1.0e-9
+    maximum_step_s: 1.0e-9
+    use_initial_condition: false
+  evidence:
+    - ActiveLearning/diagnostics/sc_integrator_second_canary_v1/fixture_configuration.json
+    - ActiveLearning/diagnostics/sc_integrator_second_canary_v1/experiment_manifest.json
+  restrictions: [nominal_only, no_retry, no_d0, no_al, no_bulk_profiling]

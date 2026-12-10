@@ -1,0 +1,6 @@
+Circuit type: Oscillator; measurement mode: autonomous single-ended LC tank.
+Use the canonical target in circuit information. Historical Pool entries are adaptive_v2 interpretations of one physical observation per sample; each candidate's delta_vector and ratio_vector follow parameter_order. Predict frequency_error only from the measured Top-3 neighbors. Do not use ring-stage or differential cross-coupled reasoning, and do not invent waveform or fixture diagnostics.
+
+Return only one JSON object with exactly this shape (no prose, Markdown, explanation, or extra metrics):
+{"predictions":[{"candidate_id":"<exact input ID>","frequency_error":0.0123}]}
+Return exactly one entry for each input candidate ID, with no duplicates or unknown IDs. Every frequency_error must be a finite JSON number. Each entry has only candidate_id and frequency_error.

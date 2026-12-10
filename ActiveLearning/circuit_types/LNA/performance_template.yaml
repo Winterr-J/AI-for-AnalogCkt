@@ -1,0 +1,48 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: lna
+  template_version: ideal_v1
+  active_metrics:
+    - voltage_gain_at_target_db
+    - usable_bandwidth_hz
+    - noise_figure_at_target_db
+    - dc_supply_power_w
+    - min_in_band_voltage_gain_db
+    - max_in_band_noise_figure_db
+  metrics:
+    voltage_gain_at_target_db:
+      name: voltage_gain_at_target_db
+      unit: dB
+      direction: maximize
+      description: AC voltage gain at the frozen tuned frequency.
+      required_analysis: [OP, AC]
+    usable_bandwidth_hz:
+      name: usable_bandwidth_hz
+      unit: Hz
+      direction: maximize
+      description: Connected gain-above-threshold interval containing the frozen tuned frequency; exact or proven lower bound.
+      required_analysis: [AC]
+    noise_figure_at_target_db:
+      name: noise_figure_at_target_db
+      unit: dB
+      direction: minimize
+      description: Source-referenced noise figure at the frozen tuned frequency.
+      required_analysis: [OP, AC, NOISE]
+    dc_supply_power_w:
+      name: dc_supply_power_w
+      unit: W
+      direction: minimize
+      description: DC supply and bias power under frozen conditions.
+      required_analysis: [OP]
+    min_in_band_voltage_gain_db:
+      name: min_in_band_voltage_gain_db
+      unit: dB
+      direction: maximize
+      description: Minimum measured AC voltage gain over the frozen broadband band.
+      required_analysis: [OP, AC]
+    max_in_band_noise_figure_db:
+      name: max_in_band_noise_figure_db
+      unit: dB
+      direction: minimize
+      description: Maximum measured source-referenced noise figure over the frozen broadband band.
+      required_analysis: [OP, AC, NOISE]

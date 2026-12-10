@@ -1,0 +1,49 @@
+{
+  "schema": "oscillator_measurement_configs_v1",
+  "circuits": {
+    "circuit_0673": {
+      "mode": "lc_differential",
+      "output_nodes": ["VOUT1", "VOUT2"],
+      "phase_nodes": [],
+      "feedback_node": null,
+      "fixture_path": "ActiveLearning/diagnostics/osc0673_canary_v1/fixture.json",
+      "fixture_sha256": "f4ede74e34fee0799ae42cea2b09c6e6093e730d201a5c48bfac6132ed2fc1ec",
+      "initial_d0_set": true
+    },
+    "circuit_0279": {
+      "mode": "ring",
+      "output_nodes": ["VOUT1"],
+      "phase_nodes": ["net29", "net31"],
+      "feedback_node": null,
+      "fixture_path": "ActiveLearning/diagnostics/osc0279_canary_v1/fixture.json",
+      "fixture_sha256": "2c6778d88bf3666768c9c845a8828561b887a3885e9a98aba77bb3f76951e5c0",
+      "initial_d0_set": true
+    },
+    "circuit_0296": {
+      "mode": "lc_single_ended",
+      "output_nodes": ["net6"],
+      "phase_nodes": [],
+      "feedback_node": "IB1",
+      "fixture_path": "ActiveLearning/diagnostics/osc0296_canary_v1/fixture.json",
+      "fixture_sha256": "81e389644dc1ae021e6572d9e867d9a79269394aec6f390416e8b5d7714b21b3",
+      "fixture_variant_path": "ActiveLearning/diagnostics/osc0296_canary_v1/fixture_2.json",
+      "fixture_variant_sha256": "c3df2813949941afc2d3f6411b011b17664bebd9c8a8aea4988c6cb050518833",
+      "fixture_variant_schema": "osc0296_single_ended_lc_canary_v1_attempt_2",
+      "initial_d0_set": true
+    },
+    "circuit_0970": {
+      "mode": "lc_differential",
+      "output_nodes": ["net5", "net10"],
+      "phase_nodes": [],
+      "feedback_node": null,
+      "fixture_path": "ActiveLearning/diagnostics/osc0970_canary_v1/fixture.json",
+      "fixture_sha256": "01ba53385e02d96f647d07144ca67258903f38bd1c416225ff2d7df7d1bbfc12",
+      "initial_d0_set": false
+    }
+  },
+  "relaxation": {
+    "architecture_support": "planned",
+    "physical_reference": "unavailable",
+    "production_enabled": false
+  }
+}

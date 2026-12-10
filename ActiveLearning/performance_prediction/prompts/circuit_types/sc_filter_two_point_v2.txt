@@ -1,0 +1,8 @@
+SCFILTER TWO-POINT PERFORMANCE GUIDANCE
+
+Predict only the active metric names in performance_definitions. For both
+filter types, gain_separation_db = reference_gain_db - comparison_gain_db.
+The reference and comparison frequencies come from circuit_info; neither
+point is automatically a passband or stopband. Missing historical measurements
+are not zero. Use the measured neighbors without fabricating unavailable
+cutoff or plateau values. Return exactly the generic JSON-only predictions.

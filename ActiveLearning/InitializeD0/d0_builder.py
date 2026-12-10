@@ -6,7 +6,8 @@ import csv
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from time import perf_counter
+from typing import Any, Callable
 
 import yaml
 
@@ -58,6 +59,7 @@ def _generate_samples(
     local_radius: float | None,
     local_factor: float,
     center_params: Mapping[str, Any] | None = None,
+    global_scale: str = "linear",
 ) -> list[dict[str, Any]]:
     center_kwargs = {} if center_params is None else {"center_params": center_params}
     if sampling_mode == "v1":
@@ -83,6 +85,7 @@ def _generate_samples(
             n_global=n_global,
             local_factor=local_factor,
             seed=seed,
+            global_scale=global_scale,
             **center_kwargs,
         )
     if sampling_mode == "v4":
@@ -179,8 +182,33 @@ def build_current_mirror_d0(
 
 
 def _runtime_metric_names(runtime: Any) -> list[str]:
+    if getattr(runtime, "circuit_type", None) == "Oscillator":
+        from .evaluator.oscillator_evaluator import METRIC_NAMES, RING_METRIC_NAMES
+
+        return list(RING_METRIC_NAMES if runtime.candidate_builder.measurement.mode == "ring"
+                    else METRIC_NAMES)
+    if getattr(runtime, "circuit_type", None) == "SCFilter":
+        from .evaluator.sc_filter_evaluator import configured_metric_names
+
+        return list(configured_metric_names(runtime.testbench_config.get("sc_filter_measurement_config", {})))
+    if getattr(runtime, "circuit_type", None) == "SCAmplifier":
+        from .evaluator.sc_amplifier_evaluator import METRIC_NAMES
+
+        return list(METRIC_NAMES)
+    if getattr(runtime, "circuit_type", None) in {"SampleHold", "PA"}:
+        with Path(runtime.performance_template_path).open(encoding="utf-8") as stream:
+            template = yaml.safe_load(stream)
+        return list(template["performance_template"]["metrics"])
+    if getattr(runtime, "circuit_type", None) == "LDO":
+        from .evaluator.ldo_selection import compile_runtime_ldo_selection
+
+        return list(compile_runtime_ldo_selection(runtime).plan.selected_metrics)
     with Path(runtime.performance_template_path).open(encoding="utf-8") as stream:
         template = yaml.safe_load(stream)
+    if (getattr(runtime, "circuit_type", None), getattr(runtime, "configuration_id", None)) == (
+            "VoltageReference", "book625_ideal_current_core_fixed150u_v1"):
+        # Diagnostics must be present as null even for an invalid D0 point.
+        return list(template["performance_template"]["metrics"])
     return list(template["performance_template"]["active_metrics"])
 
 
@@ -229,6 +257,9 @@ def _apply_structured_validation(
     record["functional_checks"] = dict(validation.get("functional_checks") or {})
     record["failure_reasons"] = list(validation.get("failure_reasons") or [])
     record["diagnostics"] = dict(validation.get("diagnostics") or {})
+    if "spec_checks" in validation:
+        record["spec_checks"] = dict(validation["spec_checks"])
+        record["spec_failure_reasons"] = list(validation.get("spec_failure_reasons") or [])
 
 
 def build_runtime_d0(
@@ -243,12 +274,22 @@ def build_runtime_d0(
     n_global: int = 9,
     local_radius: float | None = None,
     local_factor: float = 1.25,
+    global_scale: str = "linear",
     initial_anchor: Mapping[str, Any] | None = None,
+    resume_records: Sequence[Mapping[str, Any]] | None = None,
+    max_new_records: int | None = None,
+    record_callback: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Build D0 through one AutoConfig runtime's evaluator and validator."""
 
     parameter_template = runtime.param_template
+    if global_scale != "linear" and (
+        getattr(runtime, "circuit_type", None) not in {"SCAmplifier", "Oscillator"}
+        or sampling_mode != "v3" or global_scale != "log"
+    ):
+        raise ValueError("log-global V3 sampling is restricted to reviewed runtimes")
     center_params = None
+    nominal_anchor = False
     if initial_anchor is not None:
         if not isinstance(initial_anchor, Mapping) or not isinstance(
             initial_anchor.get("params"), Mapping
@@ -261,6 +302,16 @@ def build_runtime_d0(
                 "initial_anchor params are invalid: "
                 + "; ".join(anchor_validation["violations"])
             )
+        if initial_anchor.get("source") == "nominal":
+            variable_names = set(parameter_template["optimization_space"]["variables"])
+            nominal = {
+                item["name"]: item["nominal_value"]
+                for item in parameter_template["parameters"]
+                if item["name"] in variable_names
+            }
+            if center_params != nominal:
+                raise ValueError("nominal initial_anchor must match Stage B nominal parameters")
+            nominal_anchor = True
     samples = _generate_samples(
         parameter_template,
         sampling_mode=sampling_mode,
@@ -271,21 +322,58 @@ def build_runtime_d0(
         local_radius=local_radius,
         local_factor=local_factor,
         center_params=center_params,
+        global_scale=global_scale,
     )
     if samples:
         samples[0] = {
             **samples[0],
-            "sampling_source": "anchor" if initial_anchor is not None else "nominal",
+            "sampling_source": (
+                "nominal" if nominal_anchor or initial_anchor is None else "anchor"
+            ),
             **({
                 "anchor_sample_id": str(initial_anchor["sample_id"]),
                 "anchor_source": str(initial_anchor.get("source", "profiling")),
             } if initial_anchor is not None else {}),
         }
 
+    existing = [dict(record) for record in (resume_records or ())]
+    if len(existing) > len(samples):
+        raise ValueError("D0 checkpoint contains more records than the frozen plan")
+    for index, (record, sample) in enumerate(zip(existing, samples)):
+        identity_fields = ("sample_id", "sampling_source", "params", "normalized_params")
+        if any(record.get(field) != sample.get(field) for field in identity_fields):
+            raise ValueError(f"D0 checkpoint identity mismatch at record {index}")
+        for field in ("anchor_sample_id", "anchor_source"):
+            if record.get(field) != sample.get(field):
+                raise ValueError(f"D0 checkpoint anchor mismatch at record {index}")
+    if max_new_records is not None:
+        if type(max_new_records) is not int or max_new_records < 0:
+            raise ValueError("max_new_records must be a non-negative integer")
+        samples = samples[len(existing):len(existing) + max_new_records]
+    else:
+        samples = samples[len(existing):]
+
     metric_names = _runtime_metric_names(runtime)
+    if getattr(runtime, "circuit_type", None) == "LDO":
+        from .evaluator.ldo_selection import compile_runtime_ldo_selection
+
+        if dict(target_specs or {}) != compile_runtime_ldo_selection(runtime).target_specs:
+            raise ValueError("LDO D0 targets differ from the selected measurement contract")
     evaluator = runtime.create_evaluator()
     functional_validator = runtime.create_functional_validator()
-    records = []
+    records = existing
+
+    def store(record: dict[str, Any]) -> None:
+        if getattr(runtime, "circuit_type", None) == "SCAmplifier":
+            record.update({
+                "circuit_type": "SCAmplifier", "circuit_id": runtime.circuit_id,
+                "configuration_id": runtime.testbench_config["configuration_id"],
+                "data_source": "independent_d0_new_evaluation",
+            })
+        records.append(record)
+        if record_callback is not None:
+            record_callback(record)
+
     for sample in samples:
         record = _empty_runtime_record(sample, metric_names)
         params = record["params"]
@@ -299,22 +387,30 @@ def build_runtime_d0(
                     "functional_feasible": False,
                 }
             )
+            if getattr(runtime, "circuit_type", None) == "SCAmplifier":
+                record["status"].update({"simulation_valid": False, "measurement_valid": False,
+                                         "meets_spec": False})
             record["failure_reasons"] = ["parameter_invalid"]
             record["diagnostics"] = {
-                "parameter_violations": list(parameter_result["violations"])
+                "parameter_violations": list(parameter_result["violations"]),
+                **({"native_simulator_attempts": 0, "native_simulator_returns": 0,
+                    "total_spice_runtime_seconds": 0.0}
+                   if getattr(runtime, "circuit_type", None) == "SCAmplifier" else {}),
             }
-            records.append(record)
+            store(record)
             continue
 
         if hasattr(evaluator, "evaluate") and hasattr(functional_validator, "validate"):
+            evaluation_started = perf_counter()
             evaluation = evaluator.evaluate(params)
+            record["evaluation_runtime_seconds"] = perf_counter() - evaluation_started
             validation = functional_validator.validate(
                 params,
                 evaluation,
                 target_specs=target_specs,
             )
             _apply_structured_validation(record, validation)
-            records.append(record)
+            store(record)
             continue
 
         evaluation = evaluator(params)
@@ -326,7 +422,7 @@ def build_runtime_d0(
         *metric_values, simulation_valid = evaluation
         record["status"]["simulation_valid"] = bool(simulation_valid)
         if not simulation_valid:
-            records.append(record)
+            store(record)
             continue
 
         metrics = dict(zip(metric_names, metric_values))
@@ -352,7 +448,7 @@ def build_runtime_d0(
                 "max_tracking_error"
             ],
         }
-        records.append(record)
+        store(record)
     return records
 
 
@@ -370,6 +466,8 @@ def save_d0_dataset(
     records: Sequence[Mapping[str, Any]],
     output_dir: str | Path,
     dataset_name: str,
+    *,
+    reuse_existing_jsonl: bool = False,
 ) -> dict[str, Path]:
     """Save canonical JSONL records and a flattened CSV summary."""
 
@@ -377,21 +475,35 @@ def save_d0_dataset(
     destination.mkdir(parents=True, exist_ok=True)
     jsonl_path = destination / f"{dataset_name}.jsonl"
     csv_path = destination / f"{dataset_name}.csv"
-    if jsonl_path.exists() or csv_path.exists():
+    if csv_path.exists() or (jsonl_path.exists() and not reuse_existing_jsonl):
         raise FileExistsError(f"D0 output already exists: {jsonl_path} or {csv_path}")
-
-    with jsonl_path.open("x", encoding="utf-8") as stream:
-        for record in records:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+    encoded_jsonl = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+    if reuse_existing_jsonl:
+        if not jsonl_path.is_file() or jsonl_path.read_text(encoding="utf-8") != encoded_jsonl:
+            raise ValueError("existing D0 JSONL differs from resumed records")
+    else:
+        with jsonl_path.open("x", encoding="utf-8") as stream:
+            stream.write(encoded_jsonl)
 
     param_names = _ordered_keys(records, "params")
     normalized_names = _ordered_keys(records, "normalized_params")
     metric_names = _ordered_keys(records, "metrics")
     functional_metric_names = _ordered_keys(records, "functional_metrics")
     status_names = _ordered_keys(records, "status")
+    spec_names = list(dict.fromkeys(
+        name for record in records for name in record.get("spec_checks", {})
+    ))
+    metric_status_names = list(dict.fromkeys(
+        name for record in records
+        for name in record["metrics"]
+        if name in (record.get("diagnostics", {}).get("metric_status") or {})
+    ))
     fieldnames = [
         "sample_id",
         "sampling_source",
+        *(["evaluation_runtime_seconds"] if any(
+            "evaluation_runtime_seconds" in record for record in records
+        ) else []),
         *(
             key
             for key in (
@@ -405,6 +517,8 @@ def save_d0_dataset(
         *metric_names,
         *functional_metric_names,
         *status_names,
+        *(f"metric_status_{name}" for name in metric_status_names),
+        *(f"spec_{name}" for name in spec_names),
     ]
     with csv_path.open("x", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fieldnames)
@@ -413,6 +527,8 @@ def save_d0_dataset(
             row = {
                 "sample_id": record["sample_id"],
                 "sampling_source": record["sampling_source"],
+                **({"evaluation_runtime_seconds": record["evaluation_runtime_seconds"]}
+                   if "evaluation_runtime_seconds" in record else {}),
                 **{
                     key: record[key]
                     for key in (
@@ -429,6 +545,15 @@ def save_d0_dataset(
                 **record["metrics"],
                 **record["functional_metrics"],
                 **record["status"],
+                **{
+                    f"metric_status_{name}": value
+                    for name, value in (record.get("diagnostics", {}).get("metric_status") or {}).items()
+                    if name in record["metrics"]
+                },
+                **{
+                    f"spec_{name}": result
+                    for name, result in record.get("spec_checks", {}).items()
+                },
             }
             writer.writerow(row)
 

@@ -353,6 +353,7 @@ def generate_v3_physical_local_global_samples(
     local_factor: float = 1.25,
     seed: int = 42,
     center_params: Mapping[str, Any] | None = None,
+    global_scale: str = "linear",
 ) -> list[dict[str, Any]]:
     """Generate one nominal anchor, physical-local samples, and global samples."""
 
@@ -360,6 +361,8 @@ def generate_v3_physical_local_global_samples(
         raise ValueError("n_local and n_global must be non-negative")
     if not np.isfinite(local_factor) or local_factor <= 1.0:
         raise ValueError("local_factor must be finite and greater than 1")
+    if global_scale not in {"linear", "log"}:
+        raise ValueError("V3 global_scale must be linear or log")
 
     space = _extract_space(parameter_template)
     anchor_params = _starting_params(space, center_params)
@@ -393,21 +396,27 @@ def generate_v3_physical_local_global_samples(
             }
         )
 
-    global_samples = sample_global_normalized(
-        parameter_template,
-        n_global,
-        rng,
-    )
+    global_samples = sample_global_normalized(parameter_template, n_global, rng)
     for normalized_params in global_samples:
+        if global_scale == "log":
+            params = {}
+            for parameter in space:
+                name = parameter["name"]
+                if parameter["lower"] <= 0:
+                    raise ValueError(f"{name}: log global sampling requires positive bounds")
+                params[name] = float(np.exp(
+                    np.log(parameter["lower"]) + normalized_params[name]
+                    * (np.log(parameter["upper"]) - np.log(parameter["lower"]))
+                ))
+            normalized_params = normalize_parameters(params, parameter_template)
+        else:
+            params = denormalize_parameters(normalized_params, parameter_template)
         index = len(samples)
         samples.append(
             {
                 "sample_id": f"d0_v3_{index:03d}",
                 "sampling_source": "global",
-                "params": denormalize_parameters(
-                    normalized_params,
-                    parameter_template,
-                ),
+                "params": params,
                 "normalized_params": normalized_params,
             }
         )

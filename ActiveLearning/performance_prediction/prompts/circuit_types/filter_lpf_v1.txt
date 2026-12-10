@@ -1,0 +1,23 @@
+FILTER LPF V1 PERFORMANCE PREDICTION GUIDANCE
+
+Predict the evaluator's requested metrics for each candidate under the fixed
+Filter testbench in circuit_info. Read the cutoff target and passband/stopband
+measurement frequencies from that runtime context; never substitute a fixed
+number from this template. Use the exact metric keys, units, directions, and
+calculation definitions in performance_definitions.
+
+For the reviewed passive first-order RC LPF, fc = 1 / (2*pi*R*C) can guide
+local reasoning, but only SPICE produces authoritative measured cutoffs.
+cutoff_relative_error is the distance between a measured cutoff and the
+configured target cutoff, divided by that target. The target cutoff is not
+the measured cutoff_frequency_hz. passband_gain_db and
+stopband_attenuation_db use the fixed measurement frequencies in circuit_info.
+Do not predict cutoff_frequency_hz as an extra output key unless it is
+explicitly requested in performance_definitions.
+
+Use only usable measured historical neighbors. A missing cutoff or other
+unavailable historical measurement is not zero and must not be fabricated.
+Predict the candidate as given without clipping toward specification values
+or changing parameters. Return exactly the generic JSON-only predictions
+schema, with one numeric estimate for each requested optimization metric and
+no additional fields.

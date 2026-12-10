@@ -1,0 +1,62 @@
+# Numerical parameter-space approval only. No S0, Profiling, D0, AL or LLM authorization.
+schema_version: ldo_stage_ab_approval_v1
+circuit_type: LDO
+circuit_id: circuit_0512
+technology: ideal
+proposal_path: dataset/circuit_0512/parameters/stage_ab_ideal_proposal.yaml
+proposal_sha256: b35ffc9cfaf43d1fcef28db265005dc8025eb2c53cef436ec19447d936ec3c9b
+source_identity:
+  topology_python_sha256: 0477e9e63a195b6fd068dc09216be7bae732084206ddb84ff0232c7bb20a5ffc
+  original_connectivity_sha256: cd749d96d3e880560adeb613ecde6a53cd7c022f1da7b3d866c1128999415309
+  ideal_parameter_sha256: dfc6959d5beeebe9e97617c0d6780e4cd16910e67888a133f5d7dd416d57cc04
+numerical_bounds_approved: true
+approval_scope: initial_ideal_22d_numerical_windows_only
+parameter_space:
+  proposal_schema_version: ldo_stage_ab_ideal_proposal_v2
+  window_section: initial_optimization.variables
+  independent_variable_count: 22
+  physical_parameter_count: 23
+  # The exact nominal values, SI windows and Stage A/B overlay are bound by proposal_sha256.
+  ordered_variables:
+    - W_M0
+    - L_M0
+    - W_M1
+    - L_M1
+    - W_M2
+    - L_M2
+    - W_M3
+    - L_M3
+    - K_W_M4_M5
+    - L_M4
+    - L_M5
+    - W_M6
+    - L_M6
+    - W_M7
+    - L_M7
+    - W_M8
+    - L_M8
+    - R0
+    - R1
+    - R2
+    - C0
+    - C2
+candidate_expansion_schema: ldo_shared_width_candidate_v1
+coupling:
+  variable: K_W_M4_M5
+  relation_type: nominal_ratio_preserving_scale
+  physical_arguments: [W_M4, W_M5]
+  physical_targets: [M4.W, M5.W]
+  formula: 'W_Mi = K_W_M4_M5 * W_Mi_nominal for i in {4,5}'
+fixed_conditions:
+  VDD_v: 3.3
+  VSS_v: 0.0
+  VB1_v: 1.2
+  IB1_injection_a: 2.0e-5
+  temperature_c: 25.0
+  external_nominal_load_a: 1.0e-4
+approval_date: '2026-10-17'
+approved_by: user
+evidence: >-
+  Explicit user numerical authorization in the LDO L5-A Approval instruction
+  submitted in this conversation on 2026-10-17, approving the exact 22 windows
+  and M4/M5 shared-width strategy for circuit_0512 Ideal initial experiments.

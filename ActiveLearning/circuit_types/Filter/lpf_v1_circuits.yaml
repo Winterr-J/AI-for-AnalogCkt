@@ -1,0 +1,19 @@
+schema_version: filter_lpf_v1_roles
+circuits:
+  circuit_0511:
+    subtype: LPF
+    reviewed_optimization_parameters:
+      - R0.resistance
+      - C0.capacitance
+    input_argument: VIN1
+    input_positive_node: VIN1
+    output_positive_node: VOUT1
+    performance:
+      target_cutoff_frequency_hz: 22000000
+    measurement:
+      passband_measure_frequency_hz: 1000000
+      stopband_measure_frequency_hz: 100000000
+    ac:
+      start_hz: 1000
+      stop_hz: 1000000000
+      points_per_decade: 100

@@ -15,6 +15,11 @@ def _evaluate_structured_runtime(candidate, runtime, target_specs):
 
     if runtime is None:
         return None
+    if getattr(runtime, "circuit_type", None) == "LDO":
+        from ActiveLearning.InitializeD0.evaluator.ldo_selection import compile_runtime_ldo_selection
+
+        if dict(target_specs or {}) != compile_runtime_ldo_selection(runtime).target_specs:
+            raise ValueError("LDO AL targets differ from the selected measurement contract")
     evaluator = runtime.create_evaluator()
     functional_validator = runtime.create_functional_validator()
     if not (
@@ -32,7 +37,7 @@ def _evaluate_structured_runtime(candidate, runtime, target_specs):
     )
     status = dict(validation["status"])
     status["functional_feasible"] = status.get("functional_valid")
-    return {
+    record = {
         "sample_id": candidate["candidate_id"],
         "source": "active_learning_query",
         "params": params,
@@ -44,6 +49,49 @@ def _evaluate_structured_runtime(candidate, runtime, target_specs):
         "diagnostics": dict(validation.get("diagnostics") or {}),
         "status": status,
     }
+    if (getattr(runtime, "circuit_type", None) == "Oscillator"
+            and getattr(runtime, "circuit_id", None) == "circuit_0296"
+            and runtime.testbench_config.get("measurement_window_mode") == "adaptive_v2"):
+        record["history_interpretation"] = "adaptive_v2"
+    if (getattr(runtime, "circuit_type", None) == "Oscillator"
+            and getattr(runtime, "circuit_id", None) == "circuit_0970"
+            and runtime.testbench_config.get("measurement_window_mode") == "fixed_v2"):
+        record["history_interpretation"] = "osc0970_fixed_window_v2_history_v1"
+    if getattr(runtime, "circuit_type", None) == "LDO":
+        record.update({
+            "circuit_id": runtime.circuit_id,
+            "circuit_type": "LDO",
+            "data_source": "active_learning_new_evaluation",
+        })
+    if getattr(runtime, "circuit_type", None) == "SCIntegrator":
+        record.update({
+            "circuit_id": runtime.circuit_id,
+            "circuit_type": "SCIntegrator",
+            "K_target": evaluator.k_target,
+            "data_source": "active_learning_new_evaluation",
+        })
+    if getattr(runtime, "configuration_id", None) == "book625_ideal_current_core_fixed150u_v1":
+        provider = runtime.runtime_provider
+        if provider.target_profile_id is None or provider.target_reference_voltage_v is None:
+            raise ValueError("Book625 AL evaluation requires a frozen target identity")
+        record.update({
+            "circuit_id": runtime.circuit_id,
+            "circuit_type": runtime.circuit_type,
+            "configuration_id": runtime.configuration_id,
+            "target_profile_id": provider.target_profile_id,
+            "reference_voltage_target_v": provider.target_reference_voltage_v,
+            "data_source": "active_learning_new_evaluation",
+        })
+    elif getattr(runtime, "configuration_id", None) == "ag626_camenzind_fig7_20_area50_ideal_core_s0_v1":
+        record.update({
+            "circuit_id": runtime.circuit_id,
+            "circuit_type": runtime.circuit_type,
+            "configuration_id": runtime.configuration_id,
+            "target_profile_id": "ag626_s0_vref0p20_err2pct_tc100ppm_v1",
+            "reference_voltage_target_v": 0.2,
+            "data_source": "active_learning_new_evaluation",
+        })
+    return record
 
 
 def evaluate_selected_candidate(

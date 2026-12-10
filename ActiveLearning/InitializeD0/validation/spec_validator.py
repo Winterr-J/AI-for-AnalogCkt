@@ -53,9 +53,21 @@ def check_meets_spec(
     if not isinstance(metrics, Mapping):
         raise TypeError("metrics must be a mapping")
 
+    unresolved = False
     for metric_name, spec in target_specs.items():
         compare, target = _target_value(str(metric_name), spec)
         if metric_name not in metrics or metrics[metric_name] is None:
+            # A sampled LNA bandwidth may have only a proven sweep lower
+            # bound.  That bound can prove a >= target, but cannot prove a
+            # failure when it is smaller than the target.
+            if (metric_name == "usable_bandwidth_hz"
+                    and spec["operator"] == ">="
+                    and metrics.get("bandwidth_status") == "lower_bound"):
+                bound = metrics.get("usable_bandwidth_lower_bound_hz")
+                if (isinstance(bound, (int, float)) and not isinstance(bound, bool)
+                        and math.isfinite(bound) and bound >= 0):
+                    unresolved |= bound < target
+                    continue
             return {"meets_spec": False}
         try:
             measured = float(metrics[metric_name])
@@ -64,4 +76,4 @@ def check_meets_spec(
         if not math.isfinite(measured) or not compare(measured, target):
             return {"meets_spec": False}
 
-    return {"meets_spec": True}
+    return {"meets_spec": None if unresolved else True}

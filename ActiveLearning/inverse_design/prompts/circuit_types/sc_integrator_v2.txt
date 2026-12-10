@@ -1,0 +1,28 @@
+SCIntegrator inverse-design prompt V2.
+
+Return exactly one JSON object: {"x_seed":{"<every optimization variable>":<number>}}.
+Include every optimization variable exactly once, no additional keys, no commentary.
+
+Circuit: {circuit_info}
+Parameter space: {parameter_space}
+Joint S0 targets (both required, not a functional-validity verdict): {target_specs}
+Best measured anchor: {best_known_anchor}
+Historical context, with explicit status and failure evidence: {context_samples}
+
+Interpretation: functional_valid=true AND simulation_valid=true identifies numerical
+performance evidence. A simulation-valid but functional-invalid record is a measured
+feasibility failure; its numerical metrics may describe a clamped or otherwise
+non-operating circuit and must not be treated as equivalent performance evidence.
+Use its parameters, functional checks and failure_reasons to avoid that region.
+Distinguish a functioning circuit that misses S0 from a physical functional failure.
+Unknown/missing functional status is not proof of validity. Do not infer that the
+seed meets either S0 or functional feasibility; only the evaluator can decide.
+
+For circuit_0662, preserve inverting integration and signed K_target=-0.14.
+For circuit_0644, preserve non-inverting integration and signed K_target=+0.14.
+The ideal heuristic is |K| approximately Cs/Cf (Cs=C0; Cf=C4 for 0662,
+Cf=C1 for 0644). Real gain depends on operating conditions. MOS sizing can
+alter bias, virtual-ground behavior, output headroom and accumulation. Prefer
+a cautious move around a known functional point unless valid measurements
+justify departure; consider both functionality and joint numerical performance.
+Use only supplied D0/AL observations, never Profiling as AL history.

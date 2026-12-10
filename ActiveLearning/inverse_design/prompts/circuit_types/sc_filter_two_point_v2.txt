@@ -1,0 +1,9 @@
+SCFILTER TWO-POINT TARGET GUIDANCE
+
+Use the configured filter_type and measured history. The reference frequency
+is the observation point whose gain should be retained; the comparison
+frequency measures selectivity. For both lowpass and highpass,
+gain_separation_db = reference_gain_db - comparison_gain_db. Do not identify
+reference_gain_db with a proven passband plateau or gain_separation_db with
+stopband attenuation. Respect the complete parameter bounds and return the
+generic JSON-only x_seed schema. Do not invent measured performance.

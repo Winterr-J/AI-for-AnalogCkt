@@ -1,0 +1,27 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: sc_amplifier
+  template_version: sc_amplifier_0269_m4a_v1
+  active_metrics: [gain_error]
+  metrics:
+    gain_error:
+      name: gain_error
+      enabled_in_v1: true
+      unit: ratio
+      direction: minimize
+      description: Absolute signed sampled-gain error divided by the magnitude of the configured nonzero signed gain target.
+      required_analysis: [TransientBaseline, TransientPerturbed]
+    sampled_gain_signed:
+      name: sampled_gain_signed
+      enabled_in_v1: true
+      unit: ratio
+      direction: diagnostic_only
+      description: Signed sampled differential voltage gain measured by SCAmplifierEvaluatorV1.
+      required_analysis: [TransientBaseline, TransientPerturbed]
+    output_headroom_v:
+      name: output_headroom_v
+      enabled_in_v1: true
+      unit: V
+      direction: diagnostic_only
+      description: Sampling-point output headroom; an independent formal specification constraint, not an acquisition objective.
+      required_analysis: [TransientBaseline, TransientPerturbed]

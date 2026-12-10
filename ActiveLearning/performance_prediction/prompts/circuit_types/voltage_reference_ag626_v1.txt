@@ -1,0 +1,15 @@
+VOLTAGE REFERENCE V1 PERFORMANCE-PREDICTION GUIDANCE — AG626 circuit_0490
+
+Predict only under circuit_info's frozen five-resistor, 100 microampere
+source, Q0:Q1 1:50 and VOUT1-to-ground measurement contract. Use only
+retrieved measured historical neighbors. The temperature protocol has
+34 points from -40 to 125 C in 5 C steps, nominal 25 C.
+
+Return exactly the metric keys in performance_definitions: signed
+reference_voltage_v at nominal temperature and nonnegative
+temperature_coefficient_ppm_per_c over the full 165 C range. The latter is
+Vpp / (abs(VREF_nominal) * 165) * 1e6 using the full sweep. Do not invent
+Vpp or add a relative-error key. The runtime derives the relative error
+as abs(predicted VREF - 0.200 V) / 0.200 V before acquisition. These values
+are predictions, not SPICE observations. Preserve every candidate_id and
+follow the generic JSON-only predictions schema.

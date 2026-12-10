@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from ActiveLearning.batch_runner_v2 import plan_batch, report_batch, run_mock_batch, status_batch
 from ActiveLearning.batch_runner_v2.__main__ import main as cli_main
-from ActiveLearning.batch_runner_v2.storage import sha256_file
+from ActiveLearning.batch_runner_v2.runner import UnverifiedOrphanError
+from ActiveLearning.batch_runner_v2.storage import append_jsonl, sha256_file
 
 
 class BatchRunnerV2Tests(unittest.TestCase):
@@ -125,6 +126,70 @@ class BatchRunnerV2Tests(unittest.TestCase):
         row = status_batch("offline_batch_1", self.output)["jobs"]["job_1"]
         self.assertEqual(len(row["attempts"]), 1)
         self.assertTrue((Path(row["attempts"][0]["attempt_directory"]) / "partial_iteration.jsonl").exists())
+
+    def test_explicit_abandoned_orphan_is_preserved_while_pending_job_continues(self):
+        def interrupted(job, attempt):
+            if job["job_id"] == "job_1":
+                (attempt / "child_spawn_intent.json").write_text("{}", encoding="utf-8")
+                raise KeyboardInterrupt()
+            return self.success(job, attempt)
+
+        with self.assertRaises(KeyboardInterrupt):
+            run_mock_batch(self.manifest, self.output, interrupted)
+
+        # The first restart performs the existing conservative reconciliation and
+        # stops before the remaining PENDING job.
+        classified = run_mock_batch(
+            self.manifest, self.output,
+            lambda *_: self.fail("pending job ran before orphan review"),
+        )
+        self.assertEqual((classified["completed"], classified["interrupted_uncertain"]),
+                         (1, 1))
+        batch_dir = self.output / "offline_batch_1"
+        append_jsonl(batch_dir / "api_usage.jsonl", {
+            "event": "attempt_started", "job_id": "job_1",
+            "attempt_id": "persisted-physical-attempt",
+        })
+        ledger_before = (batch_dir / "api_usage.jsonl").read_bytes()
+        state_before = status_batch("offline_batch_1", self.output)
+
+        with self.assertRaises(UnverifiedOrphanError):
+            run_mock_batch(
+                self.manifest, self.output,
+                lambda *_: self.fail("unreviewed orphan must remain fail-closed"),
+            )
+
+        called = []
+        resumed = run_mock_batch(
+            self.manifest, self.output,
+            lambda job, attempt: (
+                called.append(job["job_id"]), self.success(job, attempt))[1],
+            abandoned_orphan_job_ids={"job_1"},
+        )
+        self.assertEqual(called, ["job_2"])
+        self.assertEqual((resumed["completed"], resumed["interrupted_uncertain"]),
+                         (2, 1))
+        self.assertEqual(resumed["jobs"]["job_1"]["state"], "INTERRUPTED_UNCERTAIN")
+        self.assertEqual(resumed["jobs"]["job_1"]["error_code"], "ORPHAN_UNVERIFIED")
+        self.assertEqual(resumed["jobs"]["job_1"]["api_usage"]["physical_attempts"], 1)
+
+        state_after = status_batch("offline_batch_1", self.output)
+        self.assertTrue(state_after["orphan_unverified"])
+        self.assertEqual(state_after["jobs"]["job_1"]["state"], "INTERRUPTED_UNCERTAIN")
+        self.assertEqual(state_after["jobs"]["job_1"]["error_code"], "ORPHAN_UNVERIFIED")
+        self.assertEqual(state_after["jobs"]["job_0"]["attempts"],
+                         state_before["jobs"]["job_0"]["attempts"])
+        self.assertEqual(state_after["jobs"]["job_1"]["attempts"],
+                         state_before["jobs"]["job_1"]["attempts"])
+        self.assertEqual((batch_dir / "api_usage.jsonl").read_bytes(), ledger_before)
+
+        repeated = run_mock_batch(
+            self.manifest, self.output,
+            lambda *_: self.fail("completed or abandoned job replayed"),
+            abandoned_orphan_job_ids={"job_1"},
+        )
+        self.assertEqual((repeated["completed"], repeated["interrupted_uncertain"]),
+                         (2, 1))
 
     def test_unexpected_worker_exception_is_not_replayed(self):
         def worker(job, attempt):

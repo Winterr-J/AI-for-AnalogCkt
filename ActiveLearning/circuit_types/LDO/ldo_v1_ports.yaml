@@ -1,0 +1,21 @@
+schema_version: ldo_v1_ports
+circuits:
+  circuit_0512:
+    evidence: LDO_L3D2_THREE_CIRCUIT_REAL_SPICE_VALIDATION.md
+    ports:
+      main_source: VVDD
+      vin_node: VDD
+      vout_node: VOUT1
+      load_node: VOUT1
+      auxiliary_sources: [VVB1]
+      bias_current_sources: [IIB1]
+      reference_source: VVB1
+      feedback_node: net15
+      pass_device: M2
+      pass_gate_node: net13
+    # No S0 targets or optimizer eligibility is implied by this port map.
+    historical_fixture:
+      temperature_c: 25.0
+      reference_source_dc_v: 1.2
+      bias_source_injection_a: 0.000020
+      nominal_external_load_a: 0.000100

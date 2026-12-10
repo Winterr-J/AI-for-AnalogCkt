@@ -280,6 +280,42 @@ class OpAmpSemanticMapping:
 
 
 @dataclass(frozen=True)
+class ComparatorSemanticMapping:
+    """Explicit static-comparison roles; source names are resolved from Stage A."""
+
+    input_argument: str
+    input_source: str
+    reference_argument: str
+    reference_v: float
+    output_node: str
+    supply_argument: str
+    supply_source: str
+    vdd_v: float
+    vss_v: float
+    bias_current_sources: tuple[tuple[str, str], ...]
+    polarity: Literal["positive", "negative"]
+    provisional_input_range_v: tuple[float, float]
+    input_range_verified: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return _jsonable(asdict(self))
+
+
+@dataclass(frozen=True)
+class FilterLPFSemanticMapping:
+    """Reviewed voltage-transfer ports, independent of LPF measurements."""
+
+    input_source: str
+    input_positive_node: str
+    output_positive_node: str
+    input_negative_node: str | None = None
+    output_negative_node: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _jsonable(asdict(self))
+
+
+@dataclass(frozen=True)
 class ActiveLearningCircuitConfig:
     """Executable configuration produced from topology plus Stage A/B."""
 
@@ -291,7 +327,7 @@ class ActiveLearningCircuitConfig:
     stage_b_search_space: Any
     runtime_parameters: tuple[RuntimeParameter, ...]
     param_template: dict[str, Any]
-    semantic_mapping: CurrentMirrorSemanticMapping | OpAmpSemanticMapping
+    semantic_mapping: CurrentMirrorSemanticMapping | OpAmpSemanticMapping | ComparatorSemanticMapping | FilterLPFSemanticMapping
     adapter: Any
     candidate_builder: Any
     runtime_provider: Any
@@ -300,6 +336,7 @@ class ActiveLearningCircuitConfig:
     performance_template_path: Path
     auto_bound: int
     unresolved: tuple[str, ...]
+    configuration_id: str | None = None
 
     def create_evaluator(
         self,
@@ -327,7 +364,7 @@ class ActiveLearningCircuitConfig:
         )
 
     def summary(self) -> dict[str, Any]:
-        if isinstance(self.semantic_mapping, OpAmpSemanticMapping):
+        if callable(getattr(self.semantic_mapping, "to_dict", None)):
             semantic_mapping = self.semantic_mapping.to_dict()
         else:
             semantic_mapping = {
@@ -384,7 +421,7 @@ class ActiveLearningCircuitConfig:
                 "sweep_element": self.semantic_mapping.sweep_element,
                 "output_node": self.semantic_mapping.output_node,
             }
-        return {
+        summary = {
             "circuit_id": self.circuit_id,
             "circuit_type": self.circuit_type,
             "parameters": len(self.runtime_parameters),
@@ -401,6 +438,16 @@ class ActiveLearningCircuitConfig:
                 item.name: item.nominal for item in self.runtime_parameters
             },
             "operating_conditions": _jsonable(self.operating_conditions),
-            "testbench": _jsonable(self.testbench_config),
+            "testbench": _jsonable({
+                key: value for key, value in self.testbench_config.items()
+                if key not in {"_sc_integrator_backend", "_sc_filter_backend", "_oscillator_backend"}
+            }),
             "semantic_mapping": semantic_mapping,
         }
+        if self.configuration_id is not None:
+            summary.update({
+                "configuration_id": self.configuration_id,
+                "topology_path": str(self.topology_path),
+                "ideal_parameter_path": str(self.ideal_parameter_path),
+            })
+        return summary

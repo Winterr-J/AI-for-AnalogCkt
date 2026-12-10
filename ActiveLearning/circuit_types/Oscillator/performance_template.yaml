@@ -1,0 +1,14 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: oscillator
+  template_version: oscillator_native_v1_no_targets
+  active_metrics: []
+  metrics:
+    oscillation_frequency_hz: {name: oscillation_frequency_hz, unit: Hz, direction: diagnostic_only}
+    output_vpp: {name: output_vpp, unit: V, direction: diagnostic_only}
+    period_relative_std: {name: period_relative_std, unit: ratio, direction: diagnostic_only}
+    amplitude_relative_std: {name: amplitude_relative_std, unit: ratio, direction: diagnostic_only}
+    startup_time_s: {name: startup_time_s, unit: s, direction: diagnostic_only}
+    valid_cycle_count: {name: valid_cycle_count, unit: count, direction: diagnostic_only}
+    frequency_error: {name: frequency_error, unit: ratio, direction: diagnostic_only}
+    duty_cycle: {name: duty_cycle, unit: ratio, direction: diagnostic_only, modes: [ring]}

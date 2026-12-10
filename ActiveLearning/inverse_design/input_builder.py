@@ -97,10 +97,20 @@ def build_inverse_design_input(
 ) -> dict[str, Any]:
     """Assemble the structured inputs consumed by downstream design stages."""
 
+    prepared_context = _prepare_context_samples(context_samples)
+    normalized_circuit_type = "".join(
+        character for character in str(circuit_info.get("circuit_type", "")).casefold()
+        if character.isalnum()
+    )
+    if normalized_circuit_type == "oscillator":
+        for source, prepared in zip(context_samples, prepared_context):
+            prepared["functional_valid"] = deepcopy(
+                source.get("status", {}).get("functional_valid")
+            )
     return {
         "circuit_info": deepcopy(circuit_info),
         "parameter_space": _extract_parameter_space(parameter_template),
         "target_specs": deepcopy(target_specs),
         "best_known_anchor": deepcopy(best_known_anchor),
-        "context_samples": _prepare_context_samples(context_samples),
+        "context_samples": prepared_context,
     }

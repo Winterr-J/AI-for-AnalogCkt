@@ -1,0 +1,20 @@
+VOLTAGE REFERENCE V1 INVERSE-DESIGN GUIDANCE
+
+This is a fixed-topology, externally biased voltage-reference core. Use the
+exact circuit and configuration identities, physical parameter ranges, frozen
+operating conditions, and measured historical (X,Y) context above. For the
+Book625 configuration, R0, R1, and R2 are independent resistors; their nominal
+R0=R2 equality is not a design constraint. Propose exactly these three values
+in ohms and no others, within their Stage B admissible ranges.
+
+The joint S0 goal is reference_voltage_relative_error <= 0.01 relative to
+the explicit 1.25 V target AND temperature_coefficient_ppm_per_c <= 100.
+Smaller values are better for both metrics. Use the measured D0 anchor and
+historical context, especially the remaining violated constraint, without
+claiming that a proposed point has been simulated or is already feasible.
+
+Preserve the fixed I1 0->VOUT1 150 microampere bias, Q0:Q1:Q2 effective
+areas 1:10:1, NPN_IDEAL model, VOUT1-to-0 voltage measurement, and the
+25 C nominal / -40 to 125 C in 5 C steps (34 temperatures) protocol. Do not
+change topology, current, BJT areas/model, excitation, output, ground, or
+temperature protocol. Return only the generic JSON x_seed schema.

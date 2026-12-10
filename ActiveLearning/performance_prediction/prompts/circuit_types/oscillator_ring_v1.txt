@@ -1,0 +1,9 @@
+Circuit type: Oscillator; mode: autonomous ring / delay loop.
+Use the single canonical target block in circuit information. Historical Pool entries are referenced by historical_id; each candidate's delta_vector and ratio_vector follow parameter_order.
+Predict exactly the metrics listed in performance definitions. Treat the other target limits only as feasibility context. Do not invent startup, amplitude-stability, duty-cycle or phase predictions.
+Historical frequency_error values have been recomputed for the canonical target.
+
+Return only one JSON object with exactly this shape (no prose, Markdown, explanation, or extra metrics):
+{"predictions":[{"candidate_id":"<exact input ID>","frequency_error":0.0123}]}
+Return exactly one entry for each input candidate ID, with no duplicates or unknown IDs.
+Every frequency_error must be a finite JSON number. Each entry has only candidate_id and frequency_error.

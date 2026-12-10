@@ -1,0 +1,12 @@
+COMPARATOR STATIC V1 PERFORMANCE PREDICTION GUIDANCE
+
+Predict exactly the requested stable evaluator metrics using their definitions
+and units from performance_definitions: switching_threshold_error (V),
+power_consumption (W), and output_swing (V). Power includes the documented VDD
+and design-bias source boundary averaged over stable LOW/HIGH comparison states.
+Output swing is stable V_OH minus stable V_OL, never transient overshoot.
+
+Use the candidate and retrieved measured neighbors without changing fixed
+input/reference/control conditions. Do not invent hysteresis, propagation delay,
+targets, or feasibility judgments. Return the generic JSON-only prediction
+schema with one point estimate per requested metric.

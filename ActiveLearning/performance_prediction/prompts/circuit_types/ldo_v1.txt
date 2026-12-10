@@ -1,0 +1,7 @@
+Predict the four selected LDO DC metrics in their real units:
+output_voltage_error (dimensionless), line_regulation_v_per_v (V/V),
+load_regulation_ohm (ohm), and iq_main_no_load_a (A).
+All are lower-is-better. Iq is the main-supply no-load current, not loaded
+supply current. The fixed operating conditions and measurement protocol are
+in CIRCUIT INFORMATION. Use only the active D0/AL measured neighbors supplied
+for this case. These are predictions, never proof of S0 feasibility or success.

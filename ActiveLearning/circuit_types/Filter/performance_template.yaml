@@ -1,0 +1,45 @@
+schema_version: performance_template_v1
+performance_template:
+  circuit_type: filter
+  template_version: lpf_v1
+  active_metrics:
+    - cutoff_relative_error
+    - passband_gain_db
+    - stopband_attenuation_db
+  metrics:
+    cutoff_relative_error:
+      name: cutoff_relative_error
+      enabled_in_v1: true
+      unit: dimensionless
+      direction: minimize
+      required_analysis: [AC]
+      calculation:
+        type: derived
+        expression: abs(cutoff_frequency_hz - target_cutoff_frequency_hz) / target_cutoff_frequency_hz
+    passband_gain_db:
+      name: passband_gain_db
+      enabled_in_v1: true
+      unit: dB
+      direction: maximize
+      required_analysis: [AC]
+      calculation:
+        type: derived
+        expression: 20 * log10(abs(H(passband_measure_frequency_hz)))
+    stopband_attenuation_db:
+      name: stopband_attenuation_db
+      enabled_in_v1: true
+      unit: dB
+      direction: maximize
+      required_analysis: [AC]
+      calculation:
+        type: derived
+        expression: passband_gain_db - 20 * log10(abs(H(stopband_measure_frequency_hz)))
+    cutoff_frequency_hz:
+      name: cutoff_frequency_hz
+      enabled_in_v1: false
+      unit: Hz
+      direction: diagnostic
+      required_analysis: [AC]
+      calculation:
+        type: derived
+        expression: descending half-power crossing relative to measured passband reference

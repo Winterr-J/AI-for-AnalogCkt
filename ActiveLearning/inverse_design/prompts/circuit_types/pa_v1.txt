@@ -1,0 +1,3 @@
+PA V1 GUIDANCE
+
+Propose only the optimization variables and units in the runtime parameter_space. The reviewed fixture fixes the drive, bias, input/output mode, load boundary, and DC supply-source roles; do not change or infer them. MOS W/L values in parameter_space are metres, converted from Stage B micrometre bounds. Treat numerical target_specs as the only optimization thresholds. Voltage gain is the fundamental RMS output/input ratio, output power is fundamental load power, DC supply power counts only reviewed dc_supply sources, and efficiency is output_power_w/dc_supply_power_w. THD is optional and is not a required objective unless explicitly activated. Do not claim physical feasibility or a SPICE result for the proposed point.

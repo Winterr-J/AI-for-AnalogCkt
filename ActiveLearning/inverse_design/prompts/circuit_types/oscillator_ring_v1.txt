@@ -1,0 +1,3 @@
+Circuit type: Oscillator. Measurement mode: autonomous ring / delay loop.
+Use the single canonical target block above. Minimize its objective while treating its remaining limits only as feasibility constraints.
+Use only the supplied parameter names, bounds and historical measurements. Propose one valid x_seed JSON object near a promising frequency region. Historical frequency_error values refer to the canonical target block. Do not optimize startup time, amplitude stability, duty cycle or phase diagnostics.

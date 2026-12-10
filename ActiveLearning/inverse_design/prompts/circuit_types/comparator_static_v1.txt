@@ -1,0 +1,14 @@
+COMPARATOR STATIC V1 GUIDANCE
+
+Use only the optimization variables, bounds, measured context, and numerical
+targets supplied above. The comparison input, reference voltage, supply,
+temperature, control mode, and testbench timing are fixed working conditions
+unless explicitly listed as optimization variables. A reviewed design bias
+current such as IB1 may be optimized; preserve its signed admissible range.
+
+switching_threshold_error and power_consumption are minimized; output_swing
+is maximized. These are stable DC/OP metrics, not propagation-delay metrics.
+Infer local tradeoffs from measured examples rather than assuming that changing
+one transistor width or bias has a universal monotonic effect. Do not invent
+target values, change the comparator input stimulus, or treat transient
+overshoot as the stable HIGH output. Return the generic JSON-only x_seed schema.

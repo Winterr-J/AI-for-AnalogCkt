@@ -15,10 +15,22 @@ from ActiveLearning.InitializeD0.sampling import (
     sample_physical_local,
 )
 from ActiveLearning.InitializeD0.validation import validate_parameters
-from ActiveLearning.common import select_mmr
+from ActiveLearning.common import parameter_to_similarity_vector, select_mmr
 
 
-__all__ = ["expand_candidates"]
+__all__ = ["expand_candidates", "ensure_candidates_in_domain"]
+
+
+def ensure_candidates_in_domain(candidates, parameter_template):
+    """Fail closed if an expansion adapter returns malformed or invalid points."""
+    if not candidates or len({item.get("candidate_id") for item in candidates}) != len(candidates):
+        raise ValueError("candidate expansion produced no unique candidates")
+    for candidate in candidates:
+        params = candidate.get("params")
+        if not isinstance(params, Mapping) or validate_parameters(
+            params, parameter_template
+        )["parameter_valid"] is not True:
+            raise ValueError("candidate expansion produced invalid parameters")
 
 
 def expand_candidates(
@@ -56,7 +68,13 @@ def expand_candidates(
 
     parameter_order = list(parameter_template["optimization_space"]["variables"])
     normalized_seed = normalize_parameters(x_seed, parameter_template)
+    book625_log_similarity = (
+        (parameter_template.get("circuit") or {}).get("configuration_id")
+        == "book625_ideal_current_core_fixed150u_v1"
+    )
     seed_vector = np.asarray(
+        parameter_to_similarity_vector(x_seed, parameter_template)
+        if book625_log_similarity else
         [normalized_seed[name] for name in parameter_order],
         dtype=float,
     )
@@ -205,6 +223,8 @@ def expand_candidates(
     for source in ("local", "global"):
         pool = valid_by_source[source]
         feature_vectors = [
+            parameter_to_similarity_vector(candidate["params"], parameter_template)
+            if book625_log_similarity else
             [candidate["normalized_params"][name] for name in parameter_order]
             for candidate in pool
         ]
