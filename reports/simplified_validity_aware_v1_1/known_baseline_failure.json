@@ -1,0 +1,11 @@
+{
+  "test_node": "tests.test_inverse_designer.InverseDesignerTests.test_configured_client_uses_mocked_responses_api",
+  "frozen_v1_failures": 1,
+  "frozen_v1_errors": 0,
+  "same_failure": "expected timeout=30.0; actual timeout=120.0",
+  "baseline_source": "simplified-ideal-al-v1:ActiveLearning/inverse_design/llm_client.py",
+  "mock_api_only": true,
+  "detail": "F\n======================================================================\nFAIL: test_configured_client_uses_mocked_responses_api (tests.test_inverse_designer.InverseDesignerTests.test_configured_client_uses_mocked_responses_api)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<repo>\\tests\\test_inverse_designer.py\", line 323, in test_configured_client_uses_mocked_responses_api\n    openai_class.assert_called_once_with(\n  File \"<python>\\Lib\\unittest\\mock.py\", line 951, in assert_called_once_with\n    return self.assert_called_with(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<python>\\Lib\\unittest\\mock.py\", line 939, in assert_called_with\n    raise AssertionError(_error_message()) from cause\nAssertionError: expected call not found.\nExpected: mock(api_key='configured-key', base_url='https://example.test/v1', timeout=30.0, max_retries=0)\nActual: mock(api_key='configured-key', base_url='https://example.test/v1', timeout=120.0, max_retries=0)\n\n----------------------------------------------------------------------\nRan 1 test in 0.005s\n\nFAILED (failures=1)\n",
+  "classification": "KNOWN_BASELINE_FAILURE",
+  "regression_classification": "NOT_V1_1_REGRESSION"
+}

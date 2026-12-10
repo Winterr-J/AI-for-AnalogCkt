@@ -13,6 +13,24 @@ _EPSILON = 1.0e-12
 _SUPPORTED_OPERATORS = {"<", "<=", ">", ">=", "=="}
 
 
+def select_recent_simulation_failures(records):
+    """Last five matching AL failures in append order; negative evidence only."""
+    from copy import deepcopy
+
+    selected = []
+    for record in reversed(records):
+        status = record.get("status") or {}
+        if (record.get("source") == "active_learning_query"
+                and status.get("parameter_valid") is True
+                and status.get("simulation_valid") is False):
+            selected.append({"sample_id": record["sample_id"],
+                             "params": deepcopy(record["params"]),
+                             "simulation_valid": False})
+            if len(selected) == 5:
+                break
+    return selected[::-1]
+
+
 def _parse_targets(
     target_specs: Mapping[str, Any],
 ) -> list[tuple[str, str, float]]:

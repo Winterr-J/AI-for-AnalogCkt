@@ -10,7 +10,8 @@ from typing import Any
 
 from ActiveLearning.common import parameter_to_similarity_vector
 
-from .context_selector import select_best_known_anchor, select_inverse_design_context
+from .context_selector import (select_best_known_anchor, select_inverse_design_context,
+                               select_recent_simulation_failures)
 from .input_builder import build_inverse_design_input
 from .llm_client import call_inverse_design_llm
 from .prompt_builder import build_inverse_design_prompt
@@ -130,6 +131,10 @@ def propose_inverse_design_seed(
         target_specs=target_specs,
         best_known_anchor=best_known_anchor,
     )
+    if circuit_info.get("circuit_type") == "CurrentMirror":
+        failures = select_recent_simulation_failures(records)
+        if failures:
+            inverse_input["failure_context"] = failures
     if (circuit_info.get("circuit_type") == "SCIntegrator"
             and circuit_info.get("prompt_version") == "sc_integrator_v2"):
         from ActiveLearning.sc_integrator_prompt_v2 import build_inverse_prompt

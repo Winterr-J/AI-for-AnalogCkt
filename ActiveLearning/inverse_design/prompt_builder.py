@@ -99,7 +99,7 @@ def build_inverse_design_prompt(inverse_input: Mapping[str, Any]) -> str:
     if inverse_input["circuit_info"].get("prompt_version") == "generic_compact_v1":
         from ActiveLearning.compact_prompt_v1 import build_inverse_prompt
 
-        return build_inverse_prompt(inverse_input)
+        return _append_current_mirror_failures(build_inverse_prompt(inverse_input), inverse_input)
     normalized = "".join(
         character for character in str(circuit_type).casefold() if character.isalnum()
     )
@@ -171,4 +171,19 @@ def build_inverse_design_prompt(inverse_input: Mapping[str, Any]) -> str:
         ).replace(
             "{success_target}", f"{objective} <= {specs[objective]['value']}"
         )
-    return generic_prompt.rstrip() + ("\n\n" + circuit_prompt.strip() if circuit_prompt else "") + "\n"
+    prompt = generic_prompt.rstrip() + ("\n\n" + circuit_prompt.strip() if circuit_prompt else "") + "\n"
+    return _append_current_mirror_failures(prompt, inverse_input)
+
+
+def _append_current_mirror_failures(prompt, inverse_input):
+    failures = inverse_input.get("failure_context")
+    if inverse_input["circuit_info"].get("circuit_type") != "CurrentMirror" or not failures:
+        return prompt
+    return prompt + (
+        "\nRecent simulation-invalid points are negative evidence. "
+        "Prefer regions supported by valid measured samples and avoid proposing parameters "
+        "very close to repeatedly failed points. "
+        "Do not interpret failed points as performance measurements.\n"
+        + json.dumps({"failure_context": failures}, ensure_ascii=False,
+                     sort_keys=True, separators=(",", ":")) + "\n"
+    )
